@@ -39,7 +39,11 @@ data class FacePart(
     val w: Float,
     val h: Float,
     val flipX: Boolean,
-)
+    /** sticker: صورة فوق الرسمة. warp: الرسمة نفسها بتتحرك (عين أو تم). */
+    val style: String = "sticker",
+) {
+    val isWarp: Boolean get() = style == "warp"
+}
 
 data class WallSpec(val id: String, val images: List<RefImage>, val parts: List<FacePart>)
 
@@ -258,6 +262,7 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 w = (it["w"] as Number).toFloat(),
                 h = (it["h"] as Number).toFloat(),
                 flipX = it["flipX"] as? Boolean ?: false,
+                style = it["style"] as? String ?: "sticker",
             )
         }
         WallSpec(w["id"] as String, images, parts)

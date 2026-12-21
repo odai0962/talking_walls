@@ -19,6 +19,10 @@ struct FacePartSpec {
   let w: CGFloat
   let h: CGFloat
   let flipX: Bool
+  /// sticker: صورة فوق الرسمة. warp: الرسمة نفسها بتتحرك (عين أو تم).
+  var style: String = "sticker"
+
+  var isWarp: Bool { return style == "warp" }
 }
 
 struct WallSpec {
@@ -187,7 +191,8 @@ final class WallsNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         return FacePartSpec(
           kind: kind, asset: asset,
           x: number(p["x"]), y: number(p["y"]), w: number(p["w"]), h: number(p["h"]),
-          flipX: (p["flipX"] as? NSNumber)?.boolValue ?? false)
+          flipX: (p["flipX"] as? NSNumber)?.boolValue ?? false,
+          style: p["style"] as? String ?? "sticker")
       }
       return WallSpec(id: id, images: images, parts: parts)
     }

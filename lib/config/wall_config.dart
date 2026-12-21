@@ -64,6 +64,12 @@ class LineSpec {
 }
 
 /// جزء من الوجه. x وy مركزه، وw عرضه، وh طوله، كلهم نسبة من صورة المرجع.
+///
+/// style:
+///  - sticker: صورة (عين أو تم مرسومين) بتنحط فوق الرسمة.
+///  - warp: الرسمة نفسها بتتحرك: عيونها بترمش وتمها بينفتح. هون x,y مركز
+///    العين (أو خط الشفايف للتم)، وw عرضها، وh طول العين المفتوحة (أو قديش
+///    التم بينفتح لآخره).
 class FacePartSpec {
   const FacePartSpec({
     required this.kind,
@@ -73,15 +79,20 @@ class FacePartSpec {
     required this.w,
     required this.h,
     this.flipX = false,
+    this.style = 'sticker',
   });
 
   final String kind; // eye / mouth / hand / restore
   final String asset;
   final double x, y, w, h;
   final bool flipX;
+  final String style;
+
+  bool get isWarp => style == 'warp';
 
   Map<String, Object?> toNative() => {
         'kind': kind,
+        'style': style,
         'asset': asset,
         'x': x,
         'y': y,
@@ -259,18 +270,37 @@ class AppConfig {
       if (!exists(asset, id)) continue;
       images.add(RefImageSpec(asset, (m['widthMeters'] as num?)?.toDouble() ?? 0));
     }
-    if (images.isEmpty) {
+    final manualTrigger = w['manualTrigger'] as bool? ?? false;
+    if (images.isEmpty && !manualTrigger) {
       problems.add('$id: ما في ولا صورة مرجع، الحيط مش رح ينعرف');
       return null;
     }
     // نسبة عرض لطول صورة المرجع، عشان نحسب طول العين من عرضها
-    final refAspect = await _aspect(images.first.asset) ?? 1.0;
+    final refAspect = images.isEmpty ? 1.0 : await _aspect(images.first.asset) ?? 1.0;
 
     final parts = <FacePartSpec>[];
     final face = w['face'] as Map<String, dynamic>? ?? const {};
+    // "warp": الرسمة نفسها بتتحرك (العيون والتم)، "sticker": صور فوق الرسمة
+    final faceStyle = face['style'] as String? ?? 'sticker';
     Future<void> addPart(String key, String kind, String defaultImage, {bool flip = false}) async {
       final p = face[key] as Map<String, dynamic>?;
       if (p == null) return;
+      final warp = faceStyle == 'warp' && (kind == 'eye' || kind == 'mouth') && p['image'] == null;
+      if (warp) {
+        final pw = (p['w'] as num).toDouble();
+        // إذا ما انكتب h: العين طولها تقريباً نص عرضها، والتم بينفتح لثلث عرضه
+        final ph = (p['h'] as num?)?.toDouble() ?? pw * refAspect * (kind == 'eye' ? 0.5 : 0.33);
+        parts.add(FacePartSpec(
+          kind: kind,
+          asset: '',
+          x: (p['x'] as num).toDouble(),
+          y: (p['y'] as num).toDouble(),
+          w: pw,
+          h: ph,
+          style: 'warp',
+        ));
+        return;
+      }
       final asset = p['image'] != null ? resolveAsset(p['image'] as String) : '$faceDir$defaultImage';
       if (!exists(asset, '$id.$key')) return;
       final partAspect = await _aspect(asset) ?? 1.0;
@@ -331,7 +361,7 @@ class AppConfig {
       story: story,
       lines: lines,
       persona: persona,
-      manualTrigger: w['manualTrigger'] as bool? ?? false,
+      manualTrigger: manualTrigger,
       restoreSeconds: ((face['restore'] as Map<String, dynamic>?)?['seconds'] as num?)?.toDouble() ?? 3,
     );
   }

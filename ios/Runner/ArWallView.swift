@@ -38,6 +38,9 @@ final class FaceAnimator {
   private(set) var blink: Float = 0
   private(set) var time: Float = 0
 
+  /// رمشة + تضييق العيون وهو بيفكّر.
+  var eyeClose: Float { return max(blink, 0.22 * think) }
+
   private func approach(_ v: Float, _ target: Float, _ step: Float) -> Float {
     return v < target ? min(target, v + step) : max(target, v - step)
   }
@@ -75,19 +78,86 @@ final class FaceAnimator {
   }
 }
 
+/// جزء من الرسمة نفسها بيتحرك (عين أو تم): شبكة من صورة المرجع، والـ
+/// overlay هو العتمة جوّا التم لما ينفتح.
+private final class WarpPartNode {
+  let spec: FacePartSpec
+  let node: SCNNode
+  let material: SCNMaterial
+  let overlay: SCNNode?
+  let overlayMaterial: SCNMaterial?
+
+  init(spec: FacePartSpec, node: SCNNode, material: SCNMaterial, overlay: SCNNode?, overlayMaterial: SCNMaterial?) {
+    self.spec = spec
+    self.node = node
+    self.material = material
+    self.overlay = overlay
+    self.overlayMaterial = overlayMaterial
+  }
+}
+
 /// حيط انعرف بالكاميرا: عقدة الوجه وأجزاؤه وآخر نسخة من الـ anchor.
 private final class AnchorEntry {
   let wallId: String
   let root: SCNNode
   let parts: [(spec: FacePartSpec, node: SCNNode)]
+  let warps: [WarpPartNode]
   var anchor: ARImageAnchor
   var lastTracked: TimeInterval = 0
 
-  init(wallId: String, root: SCNNode, parts: [(spec: FacePartSpec, node: SCNNode)], anchor: ARImageAnchor) {
+  init(wallId: String, root: SCNNode, parts: [(spec: FacePartSpec, node: SCNNode)], warps: [WarpPartNode], anchor: ARImageAnchor) {
     self.wallId = wallId
     self.root = root
     self.parts = parts
+    self.warps = warps
     self.anchor = anchor
+  }
+}
+
+/// شبكة التحريك: مكان كل نقطة (وين بتنرسم) ومن وين بتاخذ لونها بصورة المرجع.
+private struct WarpMesh {
+  var positions: [SCNVector3] = []
+  var uv: [CGPoint] = []
+  var mask: [CGPoint] = []
+  var indices: [Int32] = []
+
+  /// box: المنطقة كلها (u0, v0, u1, v1) عشان قناع الأطراف الناعمة.
+  /// vertex(i, j) بيرجّع (u و v بالمصدر، u و v وين بتنرسم).
+  mutating func addGrid(
+    nx: Int, ny: Int, box: (Float, Float, Float, Float), width: Float, height: Float,
+    vertex: (Int, Int) -> (Float, Float, Float, Float)
+  ) {
+    let start = Int32(positions.count)
+    for j in 0...ny {
+      for i in 0...nx {
+        let (su, sv, ou, ov) = vertex(i, j)
+        positions.append(SCNVector3((ou - 0.5) * width, -(ov - 0.5) * height, 0.003))
+        uv.append(CGPoint(x: CGFloat(su), y: CGFloat(sv)))
+        let mu = (su - box.0) / max(box.2 - box.0, 1e-6)
+        let mv = (sv - box.1) / max(box.3 - box.1, 1e-6)
+        mask.append(CGPoint(x: CGFloat(mu), y: CGFloat(mv)))
+      }
+    }
+    let row = Int32(nx + 1)
+    for j in 0..<ny {
+      for i in 0..<nx {
+        let a = start + Int32(j) * row + Int32(i)
+        let b = a + 1
+        let c = a + row
+        let d = c + 1
+        indices.append(contentsOf: [a, c, b, b, c, d])
+      }
+    }
+  }
+
+  func geometry() -> SCNGeometry {
+    let sources = [
+      SCNGeometrySource(vertices: positions),
+      SCNGeometrySource(textureCoordinates: uv),
+      SCNGeometrySource(textureCoordinates: mask),
+    ]
+    let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+    return SCNGeometry(sources: sources, elements: [element])
   }
 }
 
@@ -99,6 +169,8 @@ final class ArWallView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
   private var imageToWall: [String: String] = [:]
   private var referenceImages = Set<ARReferenceImage>()
   private var partImages: [String: UIImage] = [:]
+  private var refTextures: [String: UIImage] = [:]
+  private let featherMask: UIImage? = ArWallView.makeFeatherMask()
 
   // بيتعدّلوا بس من خيط الرسم (SceneKit render queue)
   private var entries: [UUID: AnchorEntry] = [:]
@@ -138,9 +210,19 @@ final class ArWallView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
   private func loadPartImages() {
     guard let plugin = plugin else { return }
     for wall in plugin.walls {
-      for part in wall.parts where partImages[part.asset] == nil {
+      for part in wall.parts where !part.isWarp && partImages[part.asset] == nil {
         if let image = plugin.loadImage(part.asset) {
           partImages[part.asset] = image
+        }
+      }
+      // الرسمة اللي بتتحرك بتنرسم من صورة المرجع نفسها
+      if wall.parts.contains(where: { $0.isWarp }) {
+        for spec in wall.images where refTextures[spec.asset] == nil {
+          if let image = plugin.loadImage(spec.asset),
+            let cg = ArWallView.cgImage(image, maxDim: 2048)
+          {
+            refTextures[spec.asset] = UIImage(cgImage: cg)
+          }
         }
       }
     }
@@ -255,8 +337,57 @@ final class ArWallView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
     root.isHidden = true
     node.addChildNode(root)
 
+    // الرسمة نفسها (عيون وتم بيتحركوا)، من صورة المرجع اللي انعرفت
+    var warps: [WarpPartNode] = []
+    let refIndex = Int(name.split(separator: "#").last ?? "") ?? 0
+    if refIndex >= 0, refIndex < wall.images.count,
+      let texture = refTextures[wall.images[refIndex].asset]
+    {
+      for (index, part) in wall.parts.enumerated() where part.isWarp {
+        let material = SCNMaterial()
+        material.diffuse.contents = texture
+        material.diffuse.mipFilter = .linear
+        material.diffuse.wrapS = .clamp
+        material.diffuse.wrapT = .clamp
+        material.transparent.contents = featherMask
+        material.transparent.mappingChannel = 1
+        material.transparencyMode = .aOne
+        material.lightingModel = .constant
+        material.isDoubleSided = true
+        material.writesToDepthBuffer = false
+        material.readsFromDepthBuffer = false
+        material.blendMode = .alpha
+        let partNode = SCNNode()
+        partNode.renderingOrder = 50 + index
+        partNode.isHidden = true
+        root.addChildNode(partNode)
+
+        var overlay: SCNNode? = nil
+        var overlayMaterial: SCNMaterial? = nil
+        if part.kind == "mouth" {
+          let dark = SCNMaterial()
+          dark.diffuse.contents = UIColor(red: 0.10, green: 0.03, blue: 0.03, alpha: 1)
+          dark.lightingModel = .constant
+          dark.isDoubleSided = true
+          dark.writesToDepthBuffer = false
+          dark.readsFromDepthBuffer = false
+          dark.blendMode = .alpha
+          let o = SCNNode()
+          o.renderingOrder = 70 + index
+          o.isHidden = true
+          root.addChildNode(o)
+          overlay = o
+          overlayMaterial = dark
+        }
+        warps.append(
+          WarpPartNode(
+            spec: part, node: partNode, material: material, overlay: overlay,
+            overlayMaterial: overlayMaterial))
+      }
+    }
+
     var parts: [(spec: FacePartSpec, node: SCNNode)] = []
-    for (index, part) in ArWallView.ordered(wall.parts).enumerated() {
+    for (index, part) in ArWallView.ordered(wall.parts.filter({ !$0.isWarp })).enumerated() {
       guard let image = partImages[part.asset] else { continue }
       let plane = SCNPlane(width: 1, height: 1)
       let material = SCNMaterial()
@@ -275,7 +406,7 @@ final class ArWallView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
       parts.append((spec: part, node: partNode))
     }
     entries[anchor.identifier] = AnchorEntry(
-      wallId: wallId, root: root, parts: parts, anchor: imageAnchor)
+      wallId: wallId, root: root, parts: parts, warps: warps, anchor: imageAnchor)
     return node
   }
 
@@ -344,6 +475,10 @@ final class ArWallView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
     let height = Float(size.height * scale)
     let a = animator
 
+    for warp in entry.warps {
+      layoutWarp(warp, width: width, height: height)
+    }
+
     for (spec, node) in entry.parts {
       var alpha = a.vis
       var cx = Float(spec.x - 0.5) * width
@@ -376,6 +511,147 @@ final class ArWallView: NSObject, FlutterPlatformView, ARSCNViewDelegate {
       node.scale = SCNVector3(spec.flipX ? -w : w, h, 1)
       node.opacity = CGFloat(min(max(alpha, 0), 1))
     }
+  }
+
+  // MARK: الرسمة نفسها بتتحرك
+
+  /// نفس معادلات أندرويد (WarpRenderer)، بس هون بنحرّك نقاط الشبكة نفسها
+  /// وبناخذ الألوان من صورة المرجع. الشبكة بتبيّن بس وقت الحركة، وأطرافها
+  /// ناعمة، فلما العين مفتوحة والتم مسكّر بتشوف الحيط الحقيقي من الكاميرا.
+  private func layoutWarp(_ warp: WarpPartNode, width: Float, height: Float) {
+    let a = animator
+    let spec = warp.spec
+    let amount = spec.kind == "eye" ? a.eyeClose : a.mouth
+    let alpha = a.vis * a.face * min(1, amount * 5)
+    if alpha <= 0.003 {
+      warp.node.isHidden = true
+      warp.overlay?.isHidden = true
+      return
+    }
+    let x = Float(spec.x)
+    let y = Float(spec.y)
+    let w = Float(spec.w)
+    let h = Float(spec.h)
+    var mesh = WarpMesh()
+    var gap = WarpMesh()
+
+    if spec.kind == "eye" {
+      let ea = w * 0.5
+      let c = h * 0.5
+      let top = y - 2.6 * c
+      let lid = y - c
+      let bottom = y + c
+      let end = y + 1.6 * c
+      let u0 = x - 1.5 * ea
+      let u1 = x + 1.5 * ea
+      let box = (u0, top, u1, end)
+      let nx = 16
+      func col(_ i: Int) -> Float { return u0 + (u1 - u0) * Float(i) / Float(nx) }
+      func lidOut(_ u: Float) -> Float {
+        let dx = (u - x) / ea
+        let k = sqrt(max(0, 1 - dx * dx))
+        return lid + 1.9 * c * amount * k
+      }
+      // فوق الجفن: الجلد بينزل مع الجفن
+      mesh.addGrid(nx: nx, ny: 10, box: box, width: width, height: height) { i, j in
+        let u = col(i)
+        let t = Float(j) / 10
+        return (u, top + (lid - top) * t, u, top + (lidOut(u) - top) * t)
+      }
+      // العين نفسها بتنضغط تحت الجفن
+      mesh.addGrid(nx: nx, ny: 8, box: box, width: width, height: height) { i, j in
+        let u = col(i)
+        let t = Float(j) / 8
+        let lo = lidOut(u)
+        return (u, lid + (bottom - lid) * t, u, lo + (bottom - lo) * t)
+      }
+      mesh.addGrid(nx: nx, ny: 3, box: box, width: width, height: height) { i, j in
+        let u = col(i)
+        let v = bottom + (end - bottom) * Float(j) / 3
+        return (u, v, u, v)
+      }
+    } else {
+      let ma = w * 0.5
+      let up = 1.2 * h
+      let down = 3.0 * h
+      let u0 = x - 1.35 * ma
+      let u1 = x + 1.35 * ma
+      let box = (u0, y - up, u1, y + down)
+      let nx = 22
+      func col(_ i: Int) -> Float { return u0 + (u1 - u0) * Float(i) / Float(nx) }
+      func drop(_ u: Float) -> Float {
+        let dx = (u - x) / (1.15 * ma)
+        let k: Float = abs(dx) < 1 ? 0.5 * (1 + cos(Float.pi * dx)) : 0
+        return amount * h * k
+      }
+      // الشفة الفوقانية بتطلع شوي
+      mesh.addGrid(nx: nx, ny: 8, box: box, width: width, height: height) { i, j in
+        let u = col(i)
+        let t = Float(j) / 8
+        let e = 0.25 * drop(u)
+        return (u, (y - up) + up * t, u, (y - up) + (up - e) * t)
+      }
+      // جوّا التم: من النص الغامق بين الشفايف
+      let inner: (Int, Int) -> (Float, Float, Float, Float) = { i, j in
+        let u = col(i)
+        let d = drop(u)
+        let e = 0.25 * d
+        let t = Float(j) / 2
+        return (x + (u - x) * 0.15, y, u, (y - e) + (d + e) * t)
+      }
+      mesh.addGrid(nx: nx, ny: 2, box: box, width: width, height: height, vertex: inner)
+      gap.addGrid(nx: nx, ny: 2, box: box, width: width, height: height, vertex: inner)
+      // الشفة التحتانية والدقن بينزلوا
+      mesh.addGrid(nx: nx, ny: 14, box: box, width: width, height: height) { i, j in
+        let u = col(i)
+        let t = Float(j) / 14
+        let d = drop(u)
+        return (u, y + down * t, u, y + d + (down - d) * t)
+      }
+    }
+
+    let geometry = mesh.geometry()
+    geometry.materials = [warp.material]
+    warp.node.geometry = geometry
+    warp.node.opacity = CGFloat(min(max(alpha, 0), 1))
+    warp.node.isHidden = false
+
+    if let overlay = warp.overlay, let dark = warp.overlayMaterial {
+      let g = gap.geometry()
+      g.materials = [dark]
+      overlay.geometry = g
+      overlay.opacity = CGFloat(min(max(alpha * 0.6, 0), 1))
+      overlay.isHidden = false
+    }
+  }
+
+  /// قناع بيخلّي أطراف الشبكة تذوب بالحيط (أبيض بالنص وشفاف عالأطراف).
+  private static func makeFeatherMask() -> UIImage? {
+    let size = 64
+    var pixels = [UInt8](repeating: 0, count: size * size * 4)
+    for y in 0..<size {
+      for x in 0..<size {
+        let s = (Float(x) + 0.5) / Float(size)
+        let t = (Float(y) + 0.5) / Float(size)
+        let edge = min(min(s, 1 - s), min(t, 1 - t))
+        var v = min(max(edge / 0.2, 0), 1)
+        v = v * v * (3 - 2 * v)
+        let byte = UInt8(v * 255)
+        let i = (y * size + x) * 4
+        pixels[i] = byte
+        pixels[i + 1] = byte
+        pixels[i + 2] = byte
+        pixels[i + 3] = byte
+      }
+    }
+    guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+      let cg = CGImage(
+        width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32,
+        bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    else { return nil }
+    return UIImage(cgImage: cg)
   }
 
   // MARK: ARSessionObserver

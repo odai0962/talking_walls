@@ -51,6 +51,18 @@ internal class FaceAnimator {
     var time = 0f
         private set
 
+    // وين العيون بتطلّع (-1..1). للرسمة اللي بتتحرك بنفسها (warp)
+    var gazeX = 0f
+        private set
+    var gazeY = 0f
+        private set
+    private var gazeTargetX = 0f
+    private var gazeTargetY = 0f
+    private var nextGaze = 0L
+
+    /** رمشة + تضييق العيون وهو بيفكّر. */
+    val eyeClose: Float get() = maxOf(blink, 0.22f * think)
+
     private fun approach(v: Float, target: Float, step: Float): Float =
         if (v < target) min(target, v + step) else maxOf(target, v - step)
 
@@ -63,6 +75,22 @@ internal class FaceAnimator {
         restore = s.restore.coerceIn(0f, 1f)
         mouth += (s.mouth.coerceIn(0f, 1f) - mouth) * min(1f, dt * 22f)
         think = approach(think, if (s.thinking) 1f else 0f, dt * 4f)
+
+        // النظرة: نقلات صغيرة كل كم ثانية، وبيطلّع لفوق وهو بيفكّر
+        if (nextGaze == 0L || nowMs >= nextGaze) {
+            if (rnd.nextFloat() < 0.4f) {
+                gazeTargetX = 0f
+                gazeTargetY = 0f
+            } else {
+                gazeTargetX = (rnd.nextFloat() * 2f - 1f) * 0.6f
+                gazeTargetY = (rnd.nextFloat() * 2f - 1f) * 0.3f
+            }
+            nextGaze = nowMs + 1500 + rnd.nextInt(2500)
+        }
+        val tx = gazeTargetX * (1f - think) + (-0.5f) * think
+        val ty = gazeTargetY * (1f - think) + (-0.9f) * think
+        gazeX += (tx - gazeX) * min(1f, dt * 8f)
+        gazeY += (ty - gazeY) * min(1f, dt * 8f)
 
         if (nextBlink == 0L) nextBlink = nowMs + 1500 + rnd.nextInt(3500)
         if (blinkStart < 0 && nowMs >= nextBlink) blinkStart = nowMs
@@ -107,9 +135,11 @@ class ArWallView(
     private var viewH = 1
     private var rotation = Surface.ROTATION_0
     private var cameraTextureSet = false
+    private var warpReady = false
 
     private val background = BackgroundRenderer()
     private val quads = QuadRenderer()
+    private val warp = WarpRenderer()
     private val textures = HashMap<String, Int>()
     private val imageToWall = ConcurrentHashMap<String, String>()
     private val tracked = HashMap<String, Boolean>()
@@ -268,7 +298,15 @@ class ArWallView(
         } catch (e: Exception) {
             plugin.sendError("gl", e.toString())
         }
-        for (wall in plugin.walls) for (part in wall.parts) textureFor(part.asset)
+        try {
+            warp.create()
+            warpReady = true
+        } catch (e: Exception) {
+            // إذا الموبايل ما قدر يشغّل التحريك، بنكمّل بدونه (والصوت شغّال)
+            warpReady = false
+            plugin.sendWarning("تحريك الرسمة مش شغّال على هاد الموبايل: ${e.message}")
+        }
+        for (wall in plugin.walls) for (part in wall.parts) if (!part.isWarp) textureFor(part.asset)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -338,7 +376,7 @@ class ArWallView(
 
     private fun partsFor(wall: WallSpec): List<FacePart> = orderedParts.getOrPut(wall.id) {
         val order = mapOf("restore" to 0, "mouth" to 1, "eye" to 2, "hand" to 3)
-        wall.parts.sortedBy { order[it.kind] ?: 4 }
+        wall.parts.filter { !it.isWarp }.sortedBy { order[it.kind] ?: 4 }
     }
 
     private fun drawFace(frame: com.google.ar.core.Frame, img: AugmentedImage, wall: WallSpec) {
@@ -348,6 +386,24 @@ class ArWallView(
         val ex = img.extentX
         val ez = img.extentZ
         val a = animator
+
+        // أول إشي: الرسمة نفسها بتتحرك (من صورة الكاميرا الحية)
+        val warpAlpha = (a.vis * a.face).coerceIn(0f, 1f)
+        if (warpReady && warpAlpha > 0.003f && wall.parts.any { it.isWarp }) {
+            Matrix.multiplyMM(tmp, 0, viewM, 0, anchor, 0)
+            Matrix.multiplyMM(mvp, 0, proj, 0, tmp, 0)
+            warp.updateCameraMapping(frame)
+            warp.begin(background.textureId, mvp, ex, ez)
+            for (part in wall.parts) {
+                if (!part.isWarp) continue
+                if (part.kind == "eye") {
+                    warp.draw(0, part.x, part.y, part.w, part.h, a.eyeClose, a.gazeX, a.gazeY, warpAlpha)
+                } else if (part.kind == "mouth") {
+                    warp.draw(1, part.x, part.y, part.w, part.h, a.mouth, 0f, 0f, warpAlpha)
+                }
+            }
+            warp.end()
+        }
 
         quads.begin()
         for (part in partsFor(wall)) {
