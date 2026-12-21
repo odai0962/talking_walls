@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
@@ -44,6 +43,36 @@ class Tts {
     return [for (final v in list) Map<String, dynamic>.from(v as Map)];
   }
 
+  /// حالة خدمة الصوت: المحرّك، وفي صوت عربي منزّل ولا لا.
+  Future<Map<String, dynamic>> status() async {
+    final m = await _channel
+        .invokeMethod<Map<dynamic, dynamic>>('status')
+        .timeout(const Duration(seconds: 10));
+    return Map<String, dynamic>.from(m ?? const {});
+  }
+
+  /// احتياط: بيحكي النص مباشرة (بدون ملف). بيرجّع true إذا خلص منيح.
+  Future<bool> speak(String text, VoiceSpec voice) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('speak', {
+        'text': text,
+        'language': voice.language,
+        'voices': voice.voices,
+        'pitch': voice.pitch,
+        'rate': voice.rate,
+      }).timeout(Duration(milliseconds: 10000 + text.length * 160));
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> stopSpeaking() async {
+    try {
+      await _channel.invokeMethod<void>('stop');
+    } catch (_) {}
+  }
+
   /// بيرجّع مسار ملف WAV. keep=true للجمل الثابتة (بتنحفظ)، false لردود أبو حسن.
   Future<String> synthesize(String text, VoiceSpec voice, {bool keep = true}) {
     final key = _hash('$text|${voice.cacheKey}');
@@ -61,14 +90,19 @@ class Tts {
           'voices': voice.voices,
           'pitch': voice.pitch,
           'rate': voice.rate,
-        });
+        }).timeout(const Duration(seconds: 25)); // الكود الأصلي إله وقت أقصى أقصر، هاد احتياط
         lastVoice = res?['voice'] as String?;
         return res?['path'] as String? ?? path;
       } on PlatformException catch (e) {
         throw TtsUnavailable(e.message ?? e.code);
+      } on TimeoutException {
+        throw TtsUnavailable('صوت الموبايل ما ردّ');
       } finally {
         // ما بنخلّي الطلب معلّق بالذاكرة؛ الملف نفسه هو الكاش
-        unawaited(Future<void>.delayed(Duration.zero, () => _inflight.remove(key)));
+        // (بدون ما نرجّع الـ Future المشطوب، وإلا خطأه بيطلع "unhandled")
+        unawaited(Future<void>.delayed(Duration.zero, () {
+          _inflight.remove(key);
+        }));
       }
     });
   }
@@ -83,6 +117,9 @@ class Tts {
     return h.toRadixString(16).replaceAll('-', 'n');
   }
 }
+
+/// دالة عامة (مش closure) عشان تنبعت لـ isolate تاني بأمان.
+Envelope? _envelopeFromWav(Uint8List bytes) => Envelope.fromWav(bytes);
 
 /// بيحوّل جملة (ملف أو نص) لـ VoiceClip، مع كاش.
 class LineResolver {
@@ -100,7 +137,7 @@ class LineResolver {
       Envelope? env;
       if (audio.toLowerCase().endsWith('.wav')) {
         final bytes = (await rootBundle.load(audio)).buffer.asUint8List();
-        env = await Isolate.run(() => Envelope.fromWav(bytes));
+        env = await compute(_envelopeFromWav, bytes);
       }
       return _assetClips[audio] = VoiceClip.asset(audio, env);
     }
@@ -111,7 +148,7 @@ class LineResolver {
       return VoiceClip.file(path, _fileEnvelopes[path]);
     }
     final bytes = await File(path).readAsBytes();
-    final env = await Isolate.run(() => Envelope.fromWav(bytes));
+    final env = await compute(_envelopeFromWav, bytes);
     if (keep) _fileEnvelopes[path] = env;
     return VoiceClip.file(path, env);
   }

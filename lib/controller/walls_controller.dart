@@ -78,6 +78,12 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   bool devOverlay = false;
   String? subtitle;
   String? devError;
+
+  /// ليش صوت الموبايل ما اشتغل (بيطلع بشاشة المطوّر وبالشاشة الأولى).
+  String? voiceProblem;
+
+  /// حالة خدمة الصوت بالموبايل (المحرّك، وفي صوت عربي ولا لا).
+  Map<String, dynamic>? voiceStatus;
   String? lastHeard;
   String? lastReply;
   final List<String> log = [];
@@ -97,6 +103,8 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _grace;
   Timer? _tick;
   Timer? _silentTimer;
+  bool _speakingDirect = false;
+  VoicePlayer? _testPlayer;
   StreamSubscription<Map<String, dynamic>>? _events;
   int _gen = 0;
   double _face = 0;
@@ -148,6 +156,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     stop();
+    _testPlayer?.dispose();
     for (final s in _sessions.values) {
       s.completion?.cancel();
       s.player.dispose();
@@ -157,6 +166,19 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
 
   /// بنجهّز الجمل الثابتة كملفات صوت من قبل: بتشتغل فوراً، وبدون نت.
   Future<void> prewarm() async {
+    try {
+      voiceStatus = await tts.status();
+      _log('خدمة الصوت: $voiceStatus');
+      if (voiceStatus?['ready'] != true) {
+        voiceProblem = 'خدمة تحويل النص لصوت مش شغّالة على الموبايل';
+      } else if ((voiceStatus?['arabicInstalled'] as num? ?? 0) == 0 &&
+          voiceStatus?['arabicLanguage'] != 'available') {
+        voiceProblem = 'ما في صوت عربي منزّل على الموبايل';
+      }
+      notifyListeners();
+    } catch (e) {
+      _log('خدمة الصوت: $e');
+    }
     for (final wall in config.walls) {
       final items = <LineSpec>[
         if (wall.story != null && !wall.story!.isEmpty) wall.story!,
@@ -187,8 +209,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   void _pauseEverything() {
     _gen++;
     _grace?.cancel();
-    _silentTimer?.cancel();
-    _silentEnv = null;
+    _stopFallback();
     subtitle = null;
     _pressing = false;
     _manual = false;
@@ -233,7 +254,9 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     var mouth = 0.0;
     final silent = _silentEnv;
     if (silent != null && _silentStart != null) {
-      mouth = silent.at(now.difference(_silentStart!));
+      final total = silent.duration.inMicroseconds;
+      final elapsed = now.difference(_silentStart!).inMicroseconds;
+      mouth = silent.at(Duration(microseconds: total > 0 ? elapsed % total : 0));
     } else if (activeId != null) {
       mouth = _sessions[activeId]?.player.mouth ?? 0;
     }
@@ -305,7 +328,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     faceVisible = true;
     _gen++;
     subtitle = null;
-    _silentEnv = null;
+    _stopFallback();
     final s = _session(id);
     _log('انعرف: ${wall.name}');
     if (wall.hasRestore && !s.restored) {
@@ -344,8 +367,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _log('ضاع: ${s.wall.name}');
     faceVisible = false;
     _gen++;
-    _silentTimer?.cancel();
-    _silentEnv = null;
+    _stopFallback();
     subtitle = null;
     if (s.wall.type == WallType.story) {
       unawaited(s.player.pause());
@@ -436,7 +458,9 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       if (gen != _gen) return;
       _log('صوت: $e');
-      _speakSilently(line.text ?? '', gen, during: during, after: after, story: isStory ? s : null);
+      voiceProblem = '$e';
+      _speakFallback(line.text ?? '', gen, s.wall.voice,
+          during: during, after: after, story: isStory ? s : null);
       return;
     }
     if (gen != _gen) return;
@@ -445,7 +469,9 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       _log('تشغيل: $e');
       if (gen == _gen) {
-        _speakSilently(line.text ?? '', gen, during: during, after: after, story: isStory ? s : null);
+        voiceProblem = 'تشغيل: $e';
+        _speakFallback(line.text ?? '', gen, s.wall.voice,
+            during: during, after: after, story: isStory ? s : null);
       }
       return;
     }
@@ -460,30 +486,58 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// احتياط إذا صوت الموبايل مش شغال: النص بيطلع مكتوب والتم بيتحرك تقريبي.
-  void _speakSilently(String text, int gen,
+  /// احتياط إذا الكتابة لملف ما زبطت: الموبايل بيحكي النص مباشرة، والنص
+  /// بيطلع مكتوب، والتم بيتحرك تقريبي. إذا حتى الحكي المباشر ما زبط، بيضل
+  /// النص مكتوب لمدة تقريبية.
+  void _speakFallback(String text, int gen, VoiceSpec voice,
       {required WallMode during, required WallMode after, WallSession? story}) {
     if (text.trim().isEmpty) {
       mode = after;
       notifyListeners();
       return;
     }
-    final duration = Duration(milliseconds: math.max(1500, text.length * 75));
+    final estimate = Duration(milliseconds: math.max(1500, text.length * 75));
     subtitle = text;
-    _silentEnv = Envelope.simulated(duration, seed: text.length);
+    _silentEnv = Envelope.simulated(estimate, seed: text.length);
     _silentStart = DateTime.now();
     mode = during;
     story?.storyStarted = true;
     _silentTimer?.cancel();
-    _silentTimer = Timer(duration, () {
+    _speakingDirect = true;
+
+    var timerDone = false;
+    var speech = 0; // 0 عم بيحكي، 1 خلص منيح، 2 ما زبط
+    void finish() {
       if (gen != _gen) return;
+      _silentTimer?.cancel();
       _silentEnv = null;
+      _speakingDirect = false;
       subtitle = null;
       story?.storyDone = true;
       mode = after;
       notifyListeners();
+    }
+
+    unawaited(tts.speak(text, voice).then((ok) {
+      if (gen != _gen) return;
+      speech = ok ? 1 : 2;
+      if (!ok) _log('حتى الحكي المباشر ما زبط');
+      if (ok || timerDone) finish();
+    }));
+    _silentTimer = Timer(estimate, () {
+      timerDone = true;
+      if (speech != 0) finish();
     });
     notifyListeners();
+  }
+
+  void _stopFallback() {
+    _silentTimer?.cancel();
+    _silentEnv = null;
+    if (_speakingDirect) {
+      _speakingDirect = false;
+      unawaited(tts.stopSpeaking());
+    }
   }
 
   Future<void> _say(WallSession s, String key, int gen) =>
@@ -491,6 +545,35 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
           pending: WallMode.speaking, during: WallMode.speaking, after: WallMode.idle);
 
   // ------------------------------------------------------------ أزرار
+
+  /// تجربة الصوت بدون كاميرا (ضغطة مطوّلة على العنوان بالشاشة الأولى).
+  Future<String> testVoice() async {
+    WallSpec? wall;
+    for (final w in config.walls) {
+      if (w.story != null && !w.story!.isEmpty) {
+        wall = w;
+        break;
+      }
+    }
+    if (wall == null) return 'ما في ولا قصة بملف الحيطان';
+    final player = _testPlayer ??= VoicePlayer();
+    await player.stop();
+    await tts.stopSpeaking();
+    try {
+      final clip = await lines.resolve(wall.story!, wall.voice);
+      await player.load(clip);
+      await player.playFromStart();
+      voiceProblem = null;
+      notifyListeners();
+      return 'عم بحكي قصة ${wall.name} بصوت ${tts.lastVoice ?? 'الملف المسجّل'}';
+    } catch (e) {
+      voiceProblem = '$e';
+      notifyListeners();
+      final text = wall.story!.text ?? '';
+      final ok = text.isNotEmpty && await tts.speak(text, wall.voice);
+      return ok ? 'الملف ما زبط ($e)، بس الحكي المباشر زبط' : 'صوت الموبايل مش شغّال: $e';
+    }
+  }
 
   /// "احكيلي مرة تانية"
   Future<void> replay() async {
@@ -500,6 +583,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     s.storyDone = false;
     s.storyStarted = false;
     _gen++;
+    _stopFallback();
     await _startWall(wall, s);
   }
 
@@ -511,8 +595,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     final s = _session(wall.id);
     _gen++;
     final gen = _gen;
-    _silentTimer?.cancel();
-    _silentEnv = null;
+    _stopFallback();
     subtitle = null;
     await s.player.stop();
 

@@ -6,8 +6,10 @@ void main() {
     final config = await tester.runAsync(AppConfig.load);
     expect(config, isNotNull);
     final c = config!;
-    // ignore: avoid_print
-    for (final p in c.problems) print('problem: $p');
+    for (final p in c.problems) {
+      // ignore: avoid_print
+      print('problem: $p');
+    }
     expect(c.walls.map((w) => w.id), ['ghazal', 'abu_hassan', 'fountain']);
 
     final abu = c.wall('abu_hassan')!;

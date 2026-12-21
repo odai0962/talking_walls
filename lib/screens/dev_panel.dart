@@ -23,6 +23,9 @@ class DevPanel extends StatelessWidget {
       'Claude: ${s.claudeModel} (${s.claudeEffort}) · المفتاح: ${c.claude.isConfigured ? 'موجود' : 'ناقص'}',
       'السمع: ${c.ears.ready ? (c.ears.localeId ?? 'افتراضي') : (c.micDenied ? 'مرفوض' : 'لسا')}',
       'صوت الموبايل: ${c.tts.lastVoice ?? '-'}',
+      if (c.voiceStatus != null)
+        'خدمة الصوت: ${c.voiceStatus!['engine'] ?? '-'} · أصوات عربي منزّلة: ${c.voiceStatus!['arabicInstalled']} من ${c.voiceStatus!['arabicVoices']} · ${c.voiceStatus!['arabicLanguage']}',
+      if (c.voiceProblem != null) 'مشكلة الصوت: ${c.voiceProblem}',
       if (c.devError != null) 'خطأ Claude: ${c.devError}',
       if (c.lastHeard != null) 'آخر سؤال: ${c.lastHeard}',
       if (c.lastReply != null) 'آخر رد: ${c.lastReply}',
@@ -82,7 +85,7 @@ class DevPanel extends StatelessWidget {
                                     ? 'ما في أصوات عربية. نزّل صوت عربي من إعدادات الموبايل.'
                                     : voices
                                         .map((v) =>
-                                            '${v['name']}  (${v['locale']}${v['gender'] != null ? ', ${v['gender']}' : ''}${v['network'] == true ? ', بده نت' : ''})')
+                                            '${v['name']}  (${v['locale']}${v['gender'] != null ? ', ${v['gender']}' : ''}${v['network'] == true ? ', بده نت' : ''}${v['installed'] == false ? ', مش منزّل' : ''})')
                                         .join('\n'),
                               ),
                             ),
@@ -93,6 +96,14 @@ class DevPanel extends StatelessWidget {
                       }
                     },
                     child: const Text('أصوات الموبايل'),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      final msg = await c.testVoice();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                    },
+                    child: const Text('جرّب الصوت'),
                   ),
                   TextButton(onPressed: c.manualPlay, child: const Text('شغّل يدوي')),
                   TextButton(onPressed: c.toggleDev, child: const Text('سكّر')),

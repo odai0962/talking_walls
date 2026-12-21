@@ -15,6 +15,7 @@ final class TtsSynth: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   private let synth = AVSpeechSynthesizer()
+  private let speaker = TtsSpeaker()
   private var jobs: [Job] = []
   private var current: Job?
   private var currentVoice = ""
@@ -55,6 +56,27 @@ final class TtsSynth: NSObject, AVSpeechSynthesizerDelegate {
           rate: (args["rate"] as? NSNumber)?.floatValue ?? 1.0,
           result: result))
       runNext()
+    case "speak":
+      // احتياط: بيحكي النص مباشرة إذا الكتابة لملف ما زبطت
+      let args = call.arguments as? [String: Any] ?? [:]
+      let text = args["text"] as? String ?? ""
+      let (utterance, _) = makeUtterance(
+        text: text,
+        language: args["language"] as? String ?? "ar",
+        voices: args["voices"] as? [String] ?? [],
+        pitch: (args["pitch"] as? NSNumber)?.floatValue ?? 1.0,
+        rate: (args["rate"] as? NSNumber)?.floatValue ?? 1.0)
+      speaker.speak(utterance, maxSeconds: 8 + Double(text.count) * 0.15, result: result)
+    case "stop":
+      speaker.stop()
+      result(nil)
+    case "status":
+      let arabic = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ar") }
+      result([
+        "ready": true, "engine": "AVSpeechSynthesizer", "engines": [String](),
+        "arabicVoices": arabic.count, "arabicInstalled": arabic.count,
+        "arabicLanguage": arabic.isEmpty ? "missing_data" : "available",
+      ])
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -82,6 +104,19 @@ final class TtsSynth: NSObject, AVSpeechSynthesizerDelegate {
       ?? AVSpeechSynthesisVoice(language: language)
   }
 
+  private func makeUtterance(
+    text: String, language: String, voices: [String], pitch: Float, rate: Float
+  ) -> (AVSpeechUtterance, String) {
+    let utterance = AVSpeechUtterance(string: text)
+    let voice = pickVoice(language: language, preferred: voices)
+    utterance.voice = voice
+    utterance.pitchMultiplier = min(max(pitch, 0.5), 2.0)
+    utterance.rate = min(
+      max(AVSpeechUtteranceDefaultSpeechRate * rate, AVSpeechUtteranceMinimumSpeechRate),
+      AVSpeechUtteranceMaximumSpeechRate)
+    return (utterance, voice?.name ?? language)
+  }
+
   private func runNext() {
     guard current == nil, !jobs.isEmpty else { return }
     let job = jobs.removeFirst()
@@ -90,14 +125,9 @@ final class TtsSynth: NSObject, AVSpeechSynthesizerDelegate {
     generation += 1
     let gen = generation
 
-    let utterance = AVSpeechUtterance(string: job.text)
-    let voice = pickVoice(language: job.language, preferred: job.voices)
-    utterance.voice = voice
-    currentVoice = voice?.name ?? job.language
-    utterance.pitchMultiplier = min(max(job.pitch, 0.5), 2.0)
-    utterance.rate = min(
-      max(AVSpeechUtteranceDefaultSpeechRate * job.rate, AVSpeechUtteranceMinimumSpeechRate),
-      AVSpeechUtteranceMaximumSpeechRate)
+    let (utterance, voiceName) = makeUtterance(
+      text: job.text, language: job.language, voices: job.voices, pitch: job.pitch, rate: job.rate)
+    currentVoice = voiceName
 
     synth.write(utterance) { [weak self] buffer in
       // لازم ننسخ العينات هون: ذاكرة الـ buffer بتنعاد بعد ما نرجع
@@ -216,5 +246,60 @@ final class TtsSynth: NSObject, AVSpeechSynthesizerDelegate {
     u32(UInt32(pcm.count))
     d.append(pcm)
     return d
+  }
+}
+
+/// بيحكي النص مباشرة (احتياط)، وبيرد true لما يخلص أو false إذا انقطع أو طوّل.
+final class TtsSpeaker: NSObject, AVSpeechSynthesizerDelegate {
+  private let synth = AVSpeechSynthesizer()
+  private var current: AVSpeechUtterance?
+  private var pending: FlutterResult?
+  private var timeout: DispatchWorkItem?
+
+  override init() {
+    super.init()
+    synth.delegate = self
+  }
+
+  func speak(_ utterance: AVSpeechUtterance, maxSeconds: Double, result: @escaping FlutterResult) {
+    finish(false)
+    if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
+    current = utterance
+    pending = result
+    let item = DispatchWorkItem { [weak self] in
+      self?.synth.stopSpeaking(at: .immediate)
+      self?.finish(false)
+    }
+    timeout = item
+    DispatchQueue.main.asyncAfter(deadline: .now() + maxSeconds, execute: item)
+    synth.speak(utterance)
+  }
+
+  func stop() {
+    finish(false)
+    synth.stopSpeaking(at: .immediate)
+  }
+
+  private func finish(_ ok: Bool) {
+    timeout?.cancel()
+    timeout = nil
+    current = nil
+    let r = pending
+    pending = nil
+    r?(ok)
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, utterance === self.current else { return }
+      self.finish(true)
+    }
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, utterance === self.current else { return }
+      self.finish(false)
+    }
   }
 }

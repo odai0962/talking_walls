@@ -94,8 +94,21 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _testVoice() async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(const SnackBar(content: Text('عم جرّب الصوت...')));
+    final msg = await widget.controller.testVoice();
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 6)));
+  }
+
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(listenable: widget.controller, builder: (context, _) => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     final c = widget.controller;
     final keyMissing = c.config.walls.any((w) => w.persona != null) && !c.claude.isConfigured;
     return Scaffold(
@@ -115,9 +128,13 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
                 const Spacer(flex: 3),
                 const Icon(Icons.remove_red_eye_outlined, size: 72, color: WallsColors.terracotta),
                 const SizedBox(height: 16),
-                const Text(
-                  'الحيطان بتحكي',
-                  style: TextStyle(fontSize: 40, fontWeight: FontWeight.w800, color: WallsColors.sand),
+                // ضغطة مطوّلة على العنوان: تجربة الصوت بدون كاميرا
+                GestureDetector(
+                  onLongPress: _testVoice,
+                  child: const Text(
+                    'الحيطان بتحكي',
+                    style: TextStyle(fontSize: 40, fontWeight: FontWeight.w800, color: WallsColors.sand),
+                  ),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -151,6 +168,8 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
                 // ملاحظات للمطوّر بس
                 if (keyMissing)
                   const _DevNote('مفتاح Claude مش محطوط، أبو حسن ما رح يقدر يرد (شوف README).'),
+                if (c.voiceProblem != null)
+                  _DevNote('الصوت: ${c.voiceProblem}\nإذا ما في صوت عربي: الإعدادات ← تحويل النص إلى كلام، ونزّل العربي.'),
                 if (c.config.problems.isNotEmpty)
                   _DevNote('بملف الحيطان ${c.config.problems.length} ملاحظة، شوفها بشاشة المطوّر.'),
                 Text(
