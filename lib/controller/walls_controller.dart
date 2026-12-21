@@ -1,0 +1,640 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/widgets.dart';
+
+import '../audio/envelope.dart';
+import '../audio/voice.dart';
+import '../chat/claude.dart';
+import '../chat/ears.dart';
+import '../config/wall_config.dart';
+import '../native/ar_bridge.dart';
+
+/// حالات الحيط النشط (رسمة "الحيط بيحكي لما يلاقيه، وبيوقف لما يضيع").
+enum WallMode {
+  searching, // بيدوّر على رسمة
+  restoring, // الرسمة اللي انمسحت عم ترجع
+  story, // الحيط بيحكي قصته
+  storyPaused, // ضاعت: الصوت وقف، ولما ترجع بيكمل
+  storyDone, // خلص، بيرمش وفي زر "احكيلي مرة تانية"
+  greeting, // أبو حسن بيسلّم
+  idle, // أبو حسن: اضغط واحكي
+  listening, // عم بسمع
+  thinking, // بيحك دقنه
+  speaking, // بيرد
+}
+
+/// الجمل الجاهزة لأبو حسن إذا ما انكتبت بملف الإعدادات.
+const Map<String, String> defaultChatLines = {
+  'greeting': 'أهلين يا عمي، نوّرت الحارة! اضغط على الزر واحكيلي شو بدك تعرف.',
+  'offline': 'النت مقطوع يا عمي، ما بقدر أسمعك هلق. جرّب بعد شوي.',
+  'didntHear': 'ما سمعت إشي يا عمي. ضلّك ضاغط على الزر وإنت بتحكي.',
+  'notClear': 'ما سمعت منيح، الدنيا عجقة. عيدها كمان مرة يا عمي.',
+  'slow': 'النت تقيل اليوم يا عمي، اسألني كمان مرة.',
+  'confused': 'سامحني يا عمي، ما فهمت عليك. احكيها بطريقة ثانية.',
+};
+
+class WallSession {
+  WallSession(this.wall);
+
+  final WallSpec wall;
+  final VoicePlayer player = VoicePlayer();
+  StreamSubscription<void>? completion;
+  bool storyStarted = false;
+  bool storyDone = false;
+  bool restored = false;
+  final List<ChatTurn> history = [];
+}
+
+class WallsController extends ChangeNotifier with WidgetsBindingObserver {
+  WallsController(this.config)
+      : tts = Tts(),
+        ears = Ears(),
+        claude = ClaudeClient(
+          model: config.settings.claudeModel,
+          effort: config.settings.claudeEffort,
+          baseUrl: config.settings.apiBaseUrl,
+        ) {
+    lines = LineResolver(tts);
+  }
+
+  final AppConfig config;
+  final Tts tts;
+  final Ears ears;
+  final ClaudeClient claude;
+  late final LineResolver lines;
+
+  AppSettings get settings => config.settings;
+
+  // ------------------------------------------------------------ حالة للواجهة
+  String? activeId;
+  bool faceVisible = false;
+  WallMode mode = WallMode.searching;
+  bool arReady = false;
+  int arImages = 0;
+  String? arError;
+  bool micDenied = false;
+  bool filming = false;
+  bool devOverlay = false;
+  String? subtitle;
+  String? devError;
+  String? lastHeard;
+  String? lastReply;
+  final List<String> log = [];
+
+  WallSpec? get active => config.wall(activeId);
+  Set<String> get trackedWalls => Set.unmodifiable(_tracked);
+
+  bool get canTalk =>
+      active?.type == WallType.chat &&
+      faceVisible &&
+      !micDenied &&
+      (mode == WallMode.idle || mode == WallMode.speaking || mode == WallMode.greeting);
+
+  // ------------------------------------------------------------ داخلي
+  final Map<String, WallSession> _sessions = {};
+  final Set<String> _tracked = {};
+  Timer? _grace;
+  Timer? _tick;
+  Timer? _silentTimer;
+  StreamSubscription<Map<String, dynamic>>? _events;
+  int _gen = 0;
+  double _face = 0;
+  double _faceTarget = 0;
+  double _restore = 0;
+  DateTime _lastTick = DateTime.now();
+  DateTime? _pressedAt;
+  bool _pressing = false;
+  bool _manual = false;
+  Envelope? _silentEnv;
+  DateTime? _silentStart;
+
+  WallSession _session(String id) => _sessions.putIfAbsent(id, () => WallSession(config.wall(id)!));
+
+  void _log(String line) {
+    final t = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    log.add('${two(t.hour)}:${two(t.minute)}:${two(t.second)} $line');
+    if (log.length > 60) log.removeAt(0);
+    debugPrint('[walls] $line');
+  }
+
+  // ------------------------------------------------------------ تشغيل وإيقاف
+
+  /// قبل ما تنفتح شاشة الكاميرا: بنبعت الحيطان للكود الأصلي.
+  Future<void> prepareNative() => ArBridge.configure(config.walls);
+
+  void start() {
+    WidgetsBinding.instance.addObserver(this);
+    _events ??= ArBridge.events.listen(_onEvent, onError: (Object e) => _log('أحداث: $e'));
+    _lastTick = DateTime.now();
+    _tick ??= Timer.periodic(const Duration(milliseconds: 33), _onTick);
+    for (final p in config.problems) {
+      _log('إعدادات: $p');
+    }
+  }
+
+  void stop() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pauseEverything();
+    _tick?.cancel();
+    _tick = null;
+    _events?.cancel();
+    _events = null;
+    arReady = false;
+    activeId = null;
+  }
+
+  @override
+  void dispose() {
+    stop();
+    for (final s in _sessions.values) {
+      s.completion?.cancel();
+      s.player.dispose();
+    }
+    super.dispose();
+  }
+
+  /// بنجهّز الجمل الثابتة كملفات صوت من قبل: بتشتغل فوراً، وبدون نت.
+  Future<void> prewarm() async {
+    for (final wall in config.walls) {
+      final items = <LineSpec>[
+        if (wall.story != null && !wall.story!.isEmpty) wall.story!,
+        if (wall.type == WallType.chat)
+          for (final key in defaultChatLines.keys) _line(wall, key),
+      ];
+      for (final line in items) {
+        try {
+          await lines.resolve(line, wall.voice);
+        } catch (e) {
+          _log('تجهيز صوت ${wall.name}: $e');
+          break;
+        }
+      }
+    }
+    if (tts.lastVoice != null) _log('صوت الموبايل: ${tts.lastVoice}');
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // مكالمة أو التطبيق راح للخلفية: الصوت بيوقف، ولما يرجع بيدوّر من جديد
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _pauseEverything();
+      notifyListeners();
+    }
+  }
+
+  void _pauseEverything() {
+    _gen++;
+    _grace?.cancel();
+    _silentTimer?.cancel();
+    _silentEnv = null;
+    subtitle = null;
+    _pressing = false;
+    _manual = false;
+    unawaited(ears.cancel());
+    for (final s in _sessions.values) {
+      if (s.wall.type == WallType.story) {
+        unawaited(s.player.pause());
+      } else {
+        unawaited(s.player.stop());
+        s.history.clear();
+      }
+    }
+    _tracked.clear();
+    faceVisible = false;
+    final s = activeId == null ? null : _sessions[activeId];
+    mode = (s != null && s.storyStarted && !s.storyDone) ? WallMode.storyPaused : WallMode.searching;
+  }
+
+  // ------------------------------------------------------------ كل فريم
+
+  void _onTick(Timer _) {
+    final now = DateTime.now();
+    final dt = (now.difference(_lastTick).inMicroseconds / 1e6).clamp(0.0, 0.1);
+    _lastTick = now;
+    final wall = active;
+
+    if (mode == WallMode.restoring && wall != null && faceVisible) {
+      _restore = math.min(1.0, _restore + dt / math.max(0.2, wall.restoreSeconds));
+      if (_restore >= 1) {
+        _session(wall.id).restored = true;
+        _faceTarget = 1;
+        _gen++;
+        unawaited(_startWall(wall, _session(wall.id)));
+      }
+    }
+    if (_face != _faceTarget) {
+      _face = _face < _faceTarget
+          ? math.min(_faceTarget, _face + dt / 0.4)
+          : math.max(_faceTarget, _face - dt / 0.4);
+    }
+
+    var mouth = 0.0;
+    final silent = _silentEnv;
+    if (silent != null && _silentStart != null) {
+      mouth = silent.at(now.difference(_silentStart!));
+    } else if (activeId != null) {
+      mouth = _sessions[activeId]?.player.mouth ?? 0;
+    }
+    ArBridge.setFace(
+      wall: activeId,
+      visible: activeId != null && faceVisible,
+      face: _face,
+      restore: _restore,
+      mouth: mouth,
+      thinking: mode == WallMode.thinking,
+    ).catchError((Object _) {});
+  }
+
+  // ------------------------------------------------------------ أحداث الـ AR
+
+  void _onEvent(Map<String, dynamic> e) {
+    switch (e['type']) {
+      case 'tracking':
+        _onTracking(e['wall'] as String, e['tracked'] == true);
+      case 'ready':
+        arReady = true;
+        arImages = (e['images'] as num?)?.toInt() ?? 0;
+        _log('الكاميرا جاهزة ($arImages صورة مرجع)');
+        if (arImages == 0) arError = 'ولا صورة مرجع اشتغلت. شوف شاشة المطوّر.';
+        notifyListeners();
+      case 'warning':
+        _log('تنبيه: ${e['message']}');
+        notifyListeners();
+      case 'error':
+        arError = _arErrorText(e['code'] as String?, e['message'] as String?);
+        _log('خطأ: ${e['code']} ${e['message']}');
+        notifyListeners();
+    }
+  }
+
+  String _arErrorText(String? code, String? message) => switch (code) {
+        'arcore_missing' => 'لازم تنزّل "Google Play Services for AR" من المتجر.',
+        'unsupported' => 'هاد الموبايل ما بيدعم الواقع المعزّز (AR).',
+        'camera_unavailable' => 'الكاميرا مش متاحة. سكّر أي تطبيق تاني بيستخدمها.',
+        _ => 'مشكلة بالكاميرا: ${message ?? code}',
+      };
+
+  void _onTracking(String id, bool isTracked) {
+    if (config.wall(id) == null) return;
+    if (isTracked) {
+      _tracked.add(id);
+      if (id == activeId && faceVisible) {
+        _grace?.cancel(); // رجعت قبل ما يخلص وقت السماح: ولا إشي بيوقف
+      } else if (activeId == null || !faceVisible || id == activeId) {
+        _activate(id);
+      }
+      // غير هيك: في حيط تاني شغّال، واللي انعرف أول بيكمل (BR-008)
+    } else {
+      _tracked.remove(id);
+      if (id == activeId && faceVisible && !_manual) {
+        _grace?.cancel();
+        _grace = Timer(Duration(milliseconds: (settings.lostGraceSeconds * 1000).round()), _onLost);
+      }
+    }
+    notifyListeners();
+  }
+
+  void _activate(String id) {
+    final wall = config.wall(id);
+    if (wall == null) return;
+    if (activeId != null && activeId != id) _leave(activeId!);
+    _grace?.cancel();
+    activeId = id;
+    faceVisible = true;
+    _gen++;
+    subtitle = null;
+    _silentEnv = null;
+    final s = _session(id);
+    _log('انعرف: ${wall.name}');
+    if (wall.hasRestore && !s.restored) {
+      _restore = 0;
+      _face = 0;
+      _faceTarget = 0;
+      mode = WallMode.restoring;
+    } else {
+      _restore = wall.hasRestore ? 1 : 0;
+      _face = 1;
+      _faceTarget = 1;
+      unawaited(_startWall(wall, s));
+    }
+    notifyListeners();
+  }
+
+  /// الحيط النشط بيتبدّل بحيط تاني.
+  void _leave(String id) {
+    final s = _sessions[id];
+    if (s == null) return;
+    _gen++;
+    if (s.wall.type == WallType.story) {
+      unawaited(s.player.pause());
+    } else {
+      unawaited(ears.cancel());
+      unawaited(s.player.stop());
+      s.history.clear();
+    }
+  }
+
+  /// خلص وقت السماح والرسمة لسا مش بالكادر.
+  void _onLost() {
+    final id = activeId;
+    if (id == null) return;
+    final s = _session(id);
+    _log('ضاع: ${s.wall.name}');
+    faceVisible = false;
+    _gen++;
+    _silentTimer?.cancel();
+    _silentEnv = null;
+    subtitle = null;
+    if (s.wall.type == WallType.story) {
+      unawaited(s.player.pause());
+      mode = (s.storyStarted && !s.storyDone) ? WallMode.storyPaused : WallMode.searching;
+    } else {
+      // المحادثة بتتذكر آخر كم سؤال لحد ما الرسمة تضيع
+      unawaited(ears.cancel());
+      unawaited(s.player.stop());
+      s.history.clear();
+      mode = WallMode.searching;
+    }
+    for (final other in _tracked) {
+      if (other != id) {
+        _activate(other);
+        break;
+      }
+    }
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ الحكي
+
+  LineSpec _line(WallSpec wall, String key) =>
+      wall.lines[key] ?? LineSpec(text: defaultChatLines[key] ?? '');
+
+  Future<void> _startWall(WallSpec wall, WallSession s) async {
+    final gen = _gen;
+    if (wall.type == WallType.story || micDenied) {
+      // حيط قصة، أو أبو حسن والمايك مرفوض: بيحكي قصته بس (FR-008)
+      final story = wall.story ?? (wall.type == WallType.chat ? _line(wall, 'greeting') : null);
+      if (story == null || story.isEmpty) {
+        mode = WallMode.storyDone;
+        notifyListeners();
+        return;
+      }
+      if (s.storyStarted && !s.storyDone && s.player.isLoaded) {
+        mode = WallMode.story;
+        _listenForEnd(s, WallMode.storyDone, isStory: true);
+        await s.player.resume();
+        _log('كمّل من ${_fmt(s.player.position)}');
+        notifyListeners();
+        return;
+      }
+      await _playLine(s, story, gen,
+          pending: WallMode.story, during: WallMode.story, after: WallMode.storyDone, isStory: true);
+    } else {
+      s.history.clear();
+      await _playLine(s, _line(wall, 'greeting'), gen,
+          pending: WallMode.greeting, during: WallMode.greeting, after: WallMode.idle);
+    }
+  }
+
+  String _fmt(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+
+  void _listenForEnd(WallSession s, WallMode after, {bool isStory = false}) {
+    final gen = _gen;
+    s.completion?.cancel();
+    s.completion = s.player.completed.listen((_) {
+      if (gen != _gen) return;
+      if (isStory) s.storyDone = true;
+      mode = after;
+      subtitle = null;
+      if (_manual && !_tracked.contains(s.wall.id)) {
+        faceVisible = false;
+        _manual = false;
+      }
+      notifyListeners();
+    });
+  }
+
+  Future<void> _playLine(
+    WallSession s,
+    LineSpec line,
+    int gen, {
+    WallMode? pending,
+    required WallMode during,
+    required WallMode after,
+    bool keep = true,
+    bool isStory = false,
+  }) async {
+    if (pending != null) {
+      mode = pending;
+      notifyListeners();
+    }
+    final VoiceClip clip;
+    try {
+      clip = await lines.resolve(line, s.wall.voice, keep: keep);
+    } catch (e) {
+      if (gen != _gen) return;
+      _log('صوت: $e');
+      _speakSilently(line.text ?? '', gen, during: during, after: after, story: isStory ? s : null);
+      return;
+    }
+    if (gen != _gen) return;
+    try {
+      await s.player.load(clip);
+    } catch (e) {
+      _log('تشغيل: $e');
+      if (gen == _gen) {
+        _speakSilently(line.text ?? '', gen, during: during, after: after, story: isStory ? s : null);
+      }
+      return;
+    }
+    if (gen != _gen) return;
+    if (isStory) {
+      s.storyStarted = true;
+      s.storyDone = false;
+    }
+    _listenForEnd(s, after, isStory: isStory);
+    mode = during;
+    await s.player.playFromStart();
+    notifyListeners();
+  }
+
+  /// احتياط إذا صوت الموبايل مش شغال: النص بيطلع مكتوب والتم بيتحرك تقريبي.
+  void _speakSilently(String text, int gen,
+      {required WallMode during, required WallMode after, WallSession? story}) {
+    if (text.trim().isEmpty) {
+      mode = after;
+      notifyListeners();
+      return;
+    }
+    final duration = Duration(milliseconds: math.max(1500, text.length * 75));
+    subtitle = text;
+    _silentEnv = Envelope.simulated(duration, seed: text.length);
+    _silentStart = DateTime.now();
+    mode = during;
+    story?.storyStarted = true;
+    _silentTimer?.cancel();
+    _silentTimer = Timer(duration, () {
+      if (gen != _gen) return;
+      _silentEnv = null;
+      subtitle = null;
+      story?.storyDone = true;
+      mode = after;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  Future<void> _say(WallSession s, String key, int gen) =>
+      _playLine(s, _line(s.wall, key), gen,
+          pending: WallMode.speaking, during: WallMode.speaking, after: WallMode.idle);
+
+  // ------------------------------------------------------------ أزرار
+
+  /// "احكيلي مرة تانية"
+  Future<void> replay() async {
+    final wall = active;
+    if (wall == null) return;
+    final s = _session(wall.id);
+    s.storyDone = false;
+    s.storyStarted = false;
+    _gen++;
+    await _startWall(wall, s);
+  }
+
+  /// "اضغط واحكي": بداية الضغطة
+  Future<void> pressTalk() async {
+    final wall = active;
+    if (wall == null || !canTalk) return;
+    _pressing = true;
+    final s = _session(wall.id);
+    _gen++;
+    final gen = _gen;
+    _silentTimer?.cancel();
+    _silentEnv = null;
+    subtitle = null;
+    await s.player.stop();
+
+    if (!ears.ready) {
+      mode = WallMode.listening;
+      notifyListeners();
+      final ok = await ears.init(settings.speechLocales);
+      if (gen != _gen) return;
+      if (!ok) {
+        micDenied = true;
+        _log(ears.denied ? 'إذن المايك مرفوض' : 'التعرّف على الكلام مش متاح بالموبايل');
+        _gen++;
+        await _startWall(wall, s);
+        return;
+      }
+      _log('لغة السمع: ${ears.localeId}');
+      if (!_pressing) {
+        // أول ضغطة كانت بس لإعطاء الإذن
+        mode = WallMode.idle;
+        notifyListeners();
+        return;
+      }
+    }
+    _pressedAt = DateTime.now();
+    mode = WallMode.listening;
+    notifyListeners();
+    try {
+      await ears.start();
+    } catch (e) {
+      _log('سمع: $e');
+      mode = WallMode.idle;
+      notifyListeners();
+    }
+  }
+
+  /// "اضغط واحكي": فلّت
+  Future<void> releaseTalk() async {
+    _pressing = false;
+    final wall = active;
+    if (wall == null || mode != WallMode.listening || _pressedAt == null) return;
+    final s = _session(wall.id);
+    final gen = _gen;
+    _pressedAt = null;
+    mode = WallMode.thinking;
+    notifyListeners();
+
+    final heard = await ears.finish();
+    if (gen != _gen) return;
+    if (heard.problem == HeardProblem.network) {
+      _log('السمع بده نت: ${heard.detail}');
+      return _say(s, 'offline', gen);
+    }
+    if (heard.text.isEmpty) {
+      _log('ما انسمع إشي (${heard.detail ?? ''})');
+      return _say(s, (heard.detail ?? '').contains('no_match') ? 'notClear' : 'didntHear', gen);
+    }
+    lastHeard = heard.text;
+    _log('سمعت: ${heard.text}');
+    notifyListeners();
+
+    try {
+      final reply = await claude.reply(
+        system: wall.persona ?? '',
+        history: List.of(s.history),
+        userText: heard.text,
+        timeout: Duration(milliseconds: (settings.replyTimeoutSeconds * 1000).round()),
+      );
+      if (gen != _gen) return;
+      lastReply = reply;
+      _log('${wall.name}: $reply');
+      s.history
+        ..add(ChatTurn('user', heard.text))
+        ..add(ChatTurn('assistant', reply));
+      while (s.history.length > settings.chatHistoryTurns * 2) {
+        s.history.removeRange(0, 2);
+      }
+      // بيضل يحك دقنه لحد ما الصوت يجهز
+      await _playLine(s, LineSpec(text: reply), gen,
+          during: WallMode.speaking, after: WallMode.idle, keep: false);
+    } on ChatException catch (e) {
+      if (gen != _gen) return;
+      _log('Claude: $e');
+      if (e.kind == ChatFailure.auth) devError = e.detail;
+      final key = switch (e.kind) {
+        ChatFailure.offline => 'offline',
+        ChatFailure.slow => 'slow',
+        _ => 'confused',
+      };
+      await _say(s, key, gen);
+    }
+  }
+
+  /// زر مخفي: بيشغّل صوت حيط عليه manualTrigger بدون تعرّف (OQ-005).
+  void manualPlay() {
+    WallSpec? wall;
+    for (final w in config.walls) {
+      if (w.manualTrigger) {
+        wall = w;
+        break;
+      }
+    }
+    if (wall == null) {
+      _log('ما في حيط عليه manualTrigger');
+      notifyListeners();
+      return;
+    }
+    _log('تشغيل يدوي: ${wall.name}');
+    _manual = true;
+    final s = _session(wall.id);
+    s.storyDone = false;
+    s.storyStarted = false;
+    _activate(wall.id);
+  }
+
+  void toggleFilming() {
+    filming = !filming;
+    _log(filming ? 'وضع التصوير: شغّال' : 'وضع التصوير: طافي');
+    notifyListeners();
+  }
+
+  void toggleDev() {
+    devOverlay = !devOverlay;
+    notifyListeners();
+  }
+}

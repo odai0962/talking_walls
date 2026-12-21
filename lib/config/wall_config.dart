@@ -1,0 +1,354 @@
+import 'dart:convert';
+import 'dart:ui' as ui;
+
+import 'package:flutter/services.dart';
+
+/// كل ملفات الحيطان بهاد المجلد (بدون مجلدات فرعية).
+const String wallsDir = 'assets/walls/';
+const String faceDir = 'assets/face/';
+const String configPath = '${wallsDir}walls.json';
+
+enum WallType { story, chat }
+
+/// إعدادات صوت الموبايل (نص ← صوت).
+class VoiceSpec {
+  const VoiceSpec({
+    this.language = 'ar',
+    this.voices = const [],
+    this.pitch = 0.85,
+    this.rate = 0.9,
+  });
+
+  final String language;
+
+  /// أسماء أصوات مفضّلة بالترتيب (الاسم كامل أو جزء منه).
+  final List<String> voices;
+  final double pitch;
+  final double rate;
+
+  factory VoiceSpec.fromJson(Map<String, dynamic>? j, [VoiceSpec? base]) {
+    final b = base ?? const VoiceSpec();
+    if (j == null) return b;
+    return VoiceSpec(
+      language: j['language'] as String? ?? b.language,
+      voices: (j['voices'] as List?)?.cast<String>() ?? b.voices,
+      pitch: (j['pitch'] as num?)?.toDouble() ?? b.pitch,
+      rate: (j['rate'] as num?)?.toDouble() ?? b.rate,
+    );
+  }
+
+  String get cacheKey => '$language|${voices.join(",")}|$pitch|$rate';
+}
+
+/// جملة بيحكيها الحيط: يا ملف صوت مسجّل، يا نص بيتحول لصوت.
+class LineSpec {
+  const LineSpec({this.text, this.audio});
+
+  final String? text;
+
+  /// مسار كامل داخل assets
+  final String? audio;
+
+  bool get isEmpty => (text == null || text!.trim().isEmpty) && audio == null;
+
+  static LineSpec? fromJson(Object? j) {
+    if (j == null) return null;
+    if (j is String) return LineSpec(text: j);
+    final m = j as Map<String, dynamic>;
+    final audio = m['audio'] as String?;
+    return LineSpec(
+      text: m['text'] as String?,
+      audio: audio == null ? null : resolveAsset(audio),
+    );
+  }
+}
+
+/// جزء من الوجه. x وy مركزه، وw عرضه، وh طوله، كلهم نسبة من صورة المرجع.
+class FacePartSpec {
+  const FacePartSpec({
+    required this.kind,
+    required this.asset,
+    required this.x,
+    required this.y,
+    required this.w,
+    required this.h,
+    this.flipX = false,
+  });
+
+  final String kind; // eye / mouth / hand / restore
+  final String asset;
+  final double x, y, w, h;
+  final bool flipX;
+
+  Map<String, Object?> toNative() => {
+        'kind': kind,
+        'asset': asset,
+        'x': x,
+        'y': y,
+        'w': w,
+        'h': h,
+        'flipX': flipX,
+      };
+}
+
+class RefImageSpec {
+  const RefImageSpec(this.asset, this.widthMeters);
+
+  final String asset;
+  final double widthMeters;
+}
+
+class WallSpec {
+  WallSpec({
+    required this.id,
+    required this.name,
+    required this.artist,
+    required this.type,
+    required this.images,
+    required this.parts,
+    required this.voice,
+    this.story,
+    this.lines = const {},
+    this.persona,
+    this.manualTrigger = false,
+    this.restoreSeconds = 0,
+  });
+
+  final String id;
+  final String name;
+  final String artist;
+  final WallType type;
+  final List<RefImageSpec> images;
+  final List<FacePartSpec> parts;
+  final VoiceSpec voice;
+
+  /// قصة الحيط (لحيطان القصة، ولحيط المحادثة لما المايك مرفوض).
+  final LineSpec? story;
+
+  /// جمل جاهزة لحيط المحادثة: greeting, offline, didntHear, notClear, slow, confused
+  final Map<String, LineSpec> lines;
+
+  /// نص شخصية حيط المحادثة (بعد ما نعبّي {{name}} و{{artist}}).
+  final String? persona;
+
+  /// زر مخفي بيشغّل صوت هاد الحيط بدون تعرّف (حل احتياطي للنافورة).
+  final bool manualTrigger;
+
+  /// إذا الحيط فيه رسمة بترجع (restore)، قديش بتاخذ لتبين.
+  final double restoreSeconds;
+
+  bool get hasRestore => parts.any((p) => p.kind == 'restore');
+
+  Map<String, Object?> toNative() => {
+        'id': id,
+        'images': [
+          for (final i in images) {'asset': i.asset, 'widthMeters': i.widthMeters},
+        ],
+        'parts': [for (final p in parts) p.toNative()],
+      };
+}
+
+class AppSettings {
+  const AppSettings({
+    this.lostGraceSeconds = 2,
+    this.replyTimeoutSeconds = 10,
+    this.chatHistoryTurns = 4,
+    this.claudeModel = 'claude-opus-5-5',
+    this.claudeEffort = 'low',
+    this.apiBaseUrl = 'https://api.anthropic.com',
+    this.speechLocales = const ['ar-JO', 'ar-PS', 'ar-LB', 'ar-SY', 'ar-SA', 'ar'],
+    this.voice = const VoiceSpec(),
+  });
+
+  /// OQ-006: قديش بنستنى قبل ما نوقف الصوت لما الرسمة تطلع من الكادر.
+  final double lostGraceSeconds;
+
+  /// OQ-008: قديش أبو حسن بيستنى رد Claude قبل ما يعتذر.
+  final double replyTimeoutSeconds;
+
+  /// كم سؤال وجواب بيتذكر أبو حسن لحد ما الرسمة تضيع.
+  final int chatHistoryTurns;
+  final String claudeModel;
+  final String claudeEffort;
+
+  /// BR-010: إذا نشرت التطبيق للناس، حط هون عنوان سيرفرك الصغير.
+  final String apiBaseUrl;
+  final List<String> speechLocales;
+  final VoiceSpec voice;
+
+  factory AppSettings.fromJson(Map<String, dynamic>? j) {
+    const d = AppSettings();
+    if (j == null) return d;
+    return AppSettings(
+      lostGraceSeconds: (j['lostGraceSeconds'] as num?)?.toDouble() ?? d.lostGraceSeconds,
+      replyTimeoutSeconds: (j['replyTimeoutSeconds'] as num?)?.toDouble() ?? d.replyTimeoutSeconds,
+      chatHistoryTurns: (j['chatHistoryTurns'] as num?)?.toInt() ?? d.chatHistoryTurns,
+      claudeModel: j['claudeModel'] as String? ?? d.claudeModel,
+      claudeEffort: j['claudeEffort'] as String? ?? d.claudeEffort,
+      apiBaseUrl: j['apiBaseUrl'] as String? ?? d.apiBaseUrl,
+      speechLocales: (j['speechLocales'] as List?)?.cast<String>() ?? d.speechLocales,
+      voice: VoiceSpec.fromJson(j['voice'] as Map<String, dynamic>?),
+    );
+  }
+}
+
+class AppConfig {
+  AppConfig(this.settings, this.walls, this.problems);
+
+  final AppSettings settings;
+  final List<WallSpec> walls;
+
+  /// مشاكل بملف الإعدادات (بتطلع بشاشة المطوّر).
+  final List<String> problems;
+
+  WallSpec? wall(String? id) {
+    for (final w in walls) {
+      if (w.id == id) return w;
+    }
+    return null;
+  }
+
+  static Future<AppConfig> load() async {
+    final problems = <String>[];
+    final raw = jsonDecode(await rootBundle.loadString(configPath)) as Map<String, dynamic>;
+    final settings = AppSettings.fromJson(raw['settings'] as Map<String, dynamic>?);
+    final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+    final available = manifest.listAssets().toSet();
+
+    bool exists(String asset, String context) {
+      if (available.contains(asset)) return true;
+      problems.add('$context: الملف $asset مش موجود');
+      return false;
+    }
+
+    final walls = <WallSpec>[];
+    for (final w in (raw['walls'] as List? ?? const []).cast<Map<String, dynamic>>()) {
+      final id = w['id'] as String? ?? '';
+      if (id.isEmpty) {
+        problems.add('في حيط بدون id');
+        continue;
+      }
+      // BR-001: ما في حيط بيشتغل قبل ما يوافق فنانه
+      if (w['approved'] != true) {
+        problems.add('$id: متوقف لأنه approved مش true (لازم موافقة الفنان)');
+        continue;
+      }
+      try {
+        final wall = await _parseWall(w, settings, exists, problems);
+        if (wall != null) walls.add(wall);
+      } catch (e) {
+        problems.add('$id: خطأ بالإعدادات: $e');
+      }
+    }
+    return AppConfig(settings, walls, problems);
+  }
+
+  static Future<WallSpec?> _parseWall(
+    Map<String, dynamic> w,
+    AppSettings settings,
+    bool Function(String, String) exists,
+    List<String> problems,
+  ) async {
+    final id = w['id'] as String;
+    final type = w['type'] == 'chat' ? WallType.chat : WallType.story;
+
+    final images = <RefImageSpec>[];
+    for (final r in (w['referenceImages'] as List? ?? const [])) {
+      final m = r is String ? {'file': r} : r as Map<String, dynamic>;
+      final asset = resolveAsset(m['file'] as String);
+      if (!exists(asset, id)) continue;
+      images.add(RefImageSpec(asset, (m['widthMeters'] as num?)?.toDouble() ?? 0));
+    }
+    if (images.isEmpty) {
+      problems.add('$id: ما في ولا صورة مرجع، الحيط مش رح ينعرف');
+      return null;
+    }
+    // نسبة عرض لطول صورة المرجع، عشان نحسب طول العين من عرضها
+    final refAspect = await _aspect(images.first.asset) ?? 1.0;
+
+    final parts = <FacePartSpec>[];
+    final face = w['face'] as Map<String, dynamic>? ?? const {};
+    Future<void> addPart(String key, String kind, String defaultImage, {bool flip = false}) async {
+      final p = face[key] as Map<String, dynamic>?;
+      if (p == null) return;
+      final asset = p['image'] != null ? resolveAsset(p['image'] as String) : '$faceDir$defaultImage';
+      if (!exists(asset, '$id.$key')) return;
+      final partAspect = await _aspect(asset) ?? 1.0;
+      final pw = (p['w'] as num).toDouble();
+      final ph = (p['h'] as num?)?.toDouble() ?? pw * refAspect / partAspect;
+      parts.add(FacePartSpec(
+        kind: kind,
+        asset: asset,
+        x: (p['x'] as num).toDouble(),
+        y: (p['y'] as num).toDouble(),
+        w: pw,
+        h: ph,
+        flipX: p['flipX'] as bool? ?? flip,
+      ));
+    }
+
+    await addPart('restore', 'restore', 'missing.png');
+    await addPart('leftEye', 'eye', 'eye.png');
+    await addPart('rightEye', 'eye', 'eye.png', flip: true);
+    await addPart('mouth', 'mouth', 'mouth.png');
+    await addPart('hand', 'hand', 'hand.png');
+
+    final voice = VoiceSpec.fromJson(w['voice'] as Map<String, dynamic>?, settings.voice);
+    final name = w['name'] as String? ?? id;
+    final artist = w['artist'] as String? ?? '';
+
+    final lines = <String, LineSpec>{};
+    final rawLines = w['lines'] as Map<String, dynamic>? ?? const {};
+    for (final e in rawLines.entries) {
+      final l = LineSpec.fromJson(e.value);
+      if (l != null && !l.isEmpty) lines[e.key] = l;
+    }
+    final story = LineSpec.fromJson(w['story']);
+    for (final l in [story, ...lines.values]) {
+      if (l?.audio != null) exists(l!.audio!, id);
+    }
+
+    String? persona;
+    if (type == WallType.chat) {
+      final file = w['personaFile'] as String?;
+      if (file == null || !exists(resolveAsset(file), id)) {
+        problems.add('$id: حيط محادثة بدون personaFile');
+      } else {
+        persona = (await rootBundle.loadString(resolveAsset(file)))
+            .replaceAll('{{name}}', name)
+            .replaceAll('{{artist}}', artist.isEmpty ? 'مش معروف' : artist);
+      }
+    }
+
+    return WallSpec(
+      id: id,
+      name: name,
+      artist: artist,
+      type: type,
+      images: images,
+      parts: parts,
+      voice: voice,
+      story: story,
+      lines: lines,
+      persona: persona,
+      manualTrigger: w['manualTrigger'] as bool? ?? false,
+      restoreSeconds: ((face['restore'] as Map<String, dynamic>?)?['seconds'] as num?)?.toDouble() ?? 3,
+    );
+  }
+
+  static Future<double?> _aspect(String asset) async {
+    try {
+      final buffer = await ui.ImmutableBuffer.fromAsset(asset);
+      final desc = await ui.ImageDescriptor.encoded(buffer);
+      final aspect = desc.width / desc.height;
+      desc.dispose();
+      buffer.dispose();
+      return aspect;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// "ghazal.jpg" ← "assets/walls/ghazal.jpg"، والمسار الكامل بيضل مثل ما هو.
+String resolveAsset(String file) => file.startsWith('assets/') ? file : '$wallsDir$file';

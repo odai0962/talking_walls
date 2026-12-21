@@ -1,0 +1,39 @@
+name: talking_walls
+description: "الحيطان اللي بتحكي - تطبيق جداريات اللويبدة"
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # تشغيل أصوات الحيطان وحساب حركة التم من الصوت
+  just_audio: ^0.10.6
+  audio_session: ^0.2.4
+  # السمع (صوت ← نص) من خدمة الموبايل نفسه
+  speech_to_text: ^7.5.0
+  # الاتصال بـ Claude
+  http: ^1.7.0
+  path_provider: ^2.1.7
+  # الشاشة ما بتطفي وقت التصوير
+  wakelock_plus: ^1.8.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+  # كل ملفات الحيطان بمجلد واحد (بدون مجلدات فرعية) عشان إضافة حيط
+  # جديد ما تحتاج تعديل هاد الملف: بس حط ملفاته هون وسجّله بـ walls.json
+  assets:
+    - assets/walls/
+    - assets/face/
