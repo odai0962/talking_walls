@@ -7,6 +7,8 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../config/wall_config.dart';
+import '../util/crash_guard.dart';
+import '../voice/local_voice.dart';
 import 'envelope.dart';
 
 /// صوت جاهز للتشغيل مع علو صوته.
@@ -28,12 +30,17 @@ class TtsUnavailable implements Exception {
   String toString() => message;
 }
 
-/// تحويل نص لصوت عن طريق خدمة الموبايل (الكود الأصلي بـ TtsSynth).
+/// تحويل نص لصوت: أول إشي الصوت المجاني جوّا التطبيق (LocalVoice)، وإذا ما زبط
+/// بنرجع لخدمة الموبايل (الكود الأصلي بـ TtsSynth).
 /// الجمل الثابتة بتنحفظ على الموبايل، فبتشتغل بعدين حتى بدون نت.
 class Tts {
   static const _channel = MethodChannel('talking_walls/tts');
 
+  final LocalVoice local = LocalVoice();
   String? lastVoice;
+
+  /// ليش الصوت المحلي ما اشتغل (بشاشة المطوّر).
+  String? localProblem;
   Directory? _keepDir;
   Directory? _tempDir;
   final Map<String, Future<String>> _inflight = {};
@@ -73,9 +80,16 @@ class Tts {
     } catch (_) {}
   }
 
+  /// المستخدم كبس "جرّب الصوت": بنعطي الصوت المحلي فرصة تانية.
+  Future<void> retryLocal() async {
+    localProblem = null;
+    await CrashGuard.reset('voice');
+  }
+
   /// بيرجّع مسار ملف WAV. keep=true للجمل الثابتة (بتنحفظ)، false لردود أبو حسن.
   Future<String> synthesize(String text, VoiceSpec voice, {bool keep = true}) {
-    final key = _hash('$text|${voice.cacheKey}');
+    final useLocal = voice.isLocal && localProblem == null;
+    final key = _hash('$text|${useLocal ? voice.localKey : voice.cacheKey}');
     return _inflight.putIfAbsent(key, () async {
       try {
         _keepDir ??= Directory('${(await getApplicationSupportDirectory()).path}/tts');
@@ -83,6 +97,21 @@ class Tts {
         final dir = keep ? _keepDir! : _tempDir!;
         final path = '${dir.path}/tts_$key.wav';
         if (keep && await File(path).exists()) return path;
+        if (useLocal) {
+          try {
+            await local
+                .synthesize(text, path,
+                    engine: voice.engine, pitch: voice.enginePitch, rate: voice.engineRate)
+                .timeout(const Duration(seconds: 60));
+            lastVoice = voice.engine;
+            return path;
+          } catch (e) {
+            // من هون ورايح بنستخدم صوت الموبايل، بدل ما نستنّى الغلط كل مرة
+            localProblem = '$e';
+            debugPrint('[walls] الصوت المحلي: $e');
+            return await synthesize(text, voice, keep: keep);
+          }
+        }
         final res = await _channel.invokeMethod<Map<dynamic, dynamic>>('synthesize', {
           'text': text,
           'path': path,

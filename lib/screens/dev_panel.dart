@@ -20,9 +20,11 @@ class DevPanel extends StatelessWidget {
       if (c.arError != null) 'خطأ الكاميرا: ${c.arError}',
       'شايف هلق: ${tracked.isEmpty ? '-' : tracked}',
       'النشط: ${c.active?.name ?? '-'} · ${c.mode.name} · ظاهر: ${c.faceVisible}',
-      'Claude: ${s.claudeModel} (${s.claudeEffort}) · المفتاح: ${c.claude.isConfigured ? 'موجود' : 'ناقص'}',
+      'العقل المحلي: ${s.localBrain.name} · ${c.brain.state.name}${c.brain.error != null ? ' · ${c.brain.error}' : ''}',
+      if (s.brain == 'claude') 'Claude: ${s.claudeModel} (${s.claudeEffort}) · المفتاح: ${c.claude.isConfigured ? 'موجود' : 'ناقص'}',
       'السمع: ${c.ears.ready ? (c.ears.localeId ?? 'افتراضي') : (c.micDenied ? 'مرفوض' : 'لسا')}',
-      'صوت الموبايل: ${c.tts.lastVoice ?? '-'}',
+      'الصوت: ${c.tts.lastVoice ?? '-'}',
+      if (c.tts.localProblem != null) 'الصوت المحلي وقف: ${c.tts.localProblem}',
       if (c.voiceStatus != null)
         'خدمة الصوت: ${c.voiceStatus!['engine'] ?? '-'} · أصوات عربي منزّلة: ${c.voiceStatus!['arabicInstalled']} من ${c.voiceStatus!['arabicVoices']} · ${c.voiceStatus!['arabicLanguage']}',
       if (c.voiceProblem != null) 'مشكلة الصوت: ${c.voiceProblem}',
@@ -99,6 +101,7 @@ class DevPanel extends StatelessWidget {
                   ),
                   TextButton(
                     onPressed: () async {
+                      await c.tts.retryLocal();
                       final msg = await c.testVoice();
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));

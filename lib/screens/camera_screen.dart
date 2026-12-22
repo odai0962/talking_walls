@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../config/wall_config.dart';
 import '../controller/walls_controller.dart';
@@ -39,14 +38,12 @@ class _CameraScreenState extends State<CameraScreen> {
   void initState() {
     super.initState();
     c.start();
-    WakelockPlus.enable();
   }
 
   @override
   void dispose() {
     _holdTimer?.cancel();
     c.stop();
-    WakelockPlus.disable();
     super.dispose();
   }
 
@@ -218,7 +215,10 @@ class _BottomPanel extends StatelessWidget {
       WallMode.listening,
       WallMode.thinking,
       WallMode.speaking,
+      WallMode.story,
+      WallMode.storyDone,
     }.contains(c.mode);
+    final cloud = c.settings.brain == 'claude' && c.claude.isConfigured;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -238,11 +238,13 @@ class _BottomPanel extends StatelessWidget {
           ),
           const SizedBox(height: 12),
         ],
-        if (visible && w.type == WallType.chat && !c.micDenied && chatMode) ...[
+        if (visible && w.canChat && !c.micDenied && chatMode) ...[
           _TalkButton(controller: c),
           const SizedBox(height: 8),
           Text(
-            'صوتك بيتحوّل لنص على الموبايل، والنص بيروح لخدمة ذكاء اصطناعي. ما بنحفظ صوتك.',
+            cloud
+                ? 'خدمة السمع بالموبايل بتحوّل صوتك لنص، والنص بيروح لخدمة ذكاء اصطناعي. ما بنحفظ صوتك.'
+                : 'خدمة السمع بالموبايل بتحوّل صوتك لنص، والجواب بينعمل جوّا موبايلك. ما بنحفظ صوتك.',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 12, shadows: const [
               Shadow(blurRadius: 6, color: Colors.black),

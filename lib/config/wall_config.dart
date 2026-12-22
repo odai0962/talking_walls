@@ -3,21 +3,35 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 
+import '../chat/knowledge.dart';
+import '../voice/local_voice.dart';
+
 /// كل ملفات الحيطان بهاد المجلد (بدون مجلدات فرعية).
 const String wallsDir = 'assets/walls/';
 const String faceDir = 'assets/face/';
+const String brainDir = 'assets/brain/';
 const String configPath = '${wallsDir}walls.json';
 
 enum WallType { story, chat }
 
-/// إعدادات صوت الموبايل (نص ← صوت).
+/// إعدادات الصوت (نص ← صوت): الصوت المجاني جوّا التطبيق، وصوت الموبايل احتياط.
 class VoiceSpec {
   const VoiceSpec({
     this.language = 'ar',
     this.voices = const [],
     this.pitch = 0.85,
     this.rate = 0.9,
+    this.engine = 'kareem',
+    this.enginePitch = 1,
+    this.engineRate = 1,
   });
+
+  /// الصوت المحلي: kareem (رجّال)، nabra (بنت)، أو phone (صوت الموبايل بس).
+  final String engine;
+  final double enginePitch;
+  final double engineRate;
+
+  bool get isLocal => engine != 'phone';
 
   final String language;
 
@@ -29,7 +43,11 @@ class VoiceSpec {
   factory VoiceSpec.fromJson(Map<String, dynamic>? j, [VoiceSpec? base]) {
     final b = base ?? const VoiceSpec();
     if (j == null) return b;
+    final local = j['local'] as Map<String, dynamic>? ?? const {};
     return VoiceSpec(
+      engine: local['engine'] as String? ?? b.engine,
+      enginePitch: (local['pitch'] as num?)?.toDouble() ?? b.enginePitch,
+      engineRate: (local['rate'] as num?)?.toDouble() ?? b.engineRate,
       language: j['language'] as String? ?? b.language,
       voices: (j['voices'] as List?)?.cast<String>() ?? b.voices,
       pitch: (j['pitch'] as num?)?.toDouble() ?? b.pitch,
@@ -38,6 +56,7 @@ class VoiceSpec {
   }
 
   String get cacheKey => '$language|${voices.join(",")}|$pitch|$rate';
+  String get localKey => 'v${LocalVoice.version}|$engine|$enginePitch|$engineRate';
 }
 
 /// جملة بيحكيها الحيط: يا ملف صوت مسجّل، يا نص بيتحول لصوت.
@@ -121,6 +140,7 @@ class WallSpec {
     this.story,
     this.lines = const {},
     this.persona,
+    this.knowledge,
     this.manualTrigger = false,
     this.restoreSeconds = 0,
   });
@@ -142,6 +162,11 @@ class WallSpec {
   /// نص شخصية حيط المحادثة (بعد ما نعبّي {{name}} و{{artist}}).
   final String? persona;
 
+  /// اللي بيعرفه الحيط (assets/brain/). إذا موجود، الحيط بيرد على الناس.
+  final Knowledge? knowledge;
+
+  bool get canChat => knowledge != null;
+
   /// زر مخفي بيشغّل صوت هاد الحيط بدون تعرّف (حل احتياطي للنافورة).
   final bool manualTrigger;
 
@@ -159,17 +184,57 @@ class WallSpec {
       };
 }
 
+/// النموذج المجاني اللي بينزل على الموبايل.
+class BrainSpec {
+  const BrainSpec({
+    this.name = 'Jais 3 0.9B',
+    this.url =
+        'https://huggingface.co/IFM/Jais-3-0.9B-GGUF/resolve/f8a89a2434489e7de33ef3d21e2d0949424f396d/Jais-3-0.9B-Q4_K_M.gguf',
+    this.bytes = 666192384,
+    this.sha256 = 'e56a4b769c397a1fd2620cf1eec94513debb1664092d0dfad4af01083c2ac3b0',
+    this.timeoutSeconds = 25,
+  });
+
+  final String name;
+  final String url;
+  final int bytes;
+
+  /// بصمة الملف: إذا نزل ناقص أو تغيّر ما بيشتغل.
+  final String sha256;
+
+  /// الموبايلات القديمة أبطأ، فالوقت الأقصى أطول من وقت Claude.
+  final double timeoutSeconds;
+
+  factory BrainSpec.fromJson(Map<String, dynamic>? j) {
+    const d = BrainSpec();
+    if (j == null) return d;
+    return BrainSpec(
+      name: j['name'] as String? ?? d.name,
+      url: j['url'] as String? ?? d.url,
+      bytes: (j['bytes'] as num?)?.toInt() ?? d.bytes,
+      sha256: j['sha256'] as String? ?? d.sha256,
+      timeoutSeconds: (j['timeoutSeconds'] as num?)?.toDouble() ?? d.timeoutSeconds,
+    );
+  }
+}
+
 class AppSettings {
   const AppSettings({
     this.lostGraceSeconds = 2,
     this.replyTimeoutSeconds = 10,
     this.chatHistoryTurns = 4,
+    this.brain = 'local',
+    this.localBrain = const BrainSpec(),
     this.claudeModel = 'claude-opus-5-5',
     this.claudeEffort = 'low',
     this.apiBaseUrl = 'https://api.anthropic.com',
     this.speechLocales = const ['ar-JO', 'ar-PS', 'ar-LB', 'ar-SY', 'ar-SA', 'ar'],
     this.voice = const VoiceSpec(),
   });
+
+  /// local = النموذج المجاني جوّا الموبايل، claude = خدمة Claude (بدها مفتاح وبتكلّف).
+  final String brain;
+  final BrainSpec localBrain;
 
   /// OQ-006: قديش بنستنى قبل ما نوقف الصوت لما الرسمة تطلع من الكادر.
   final double lostGraceSeconds;
@@ -194,6 +259,8 @@ class AppSettings {
       lostGraceSeconds: (j['lostGraceSeconds'] as num?)?.toDouble() ?? d.lostGraceSeconds,
       replyTimeoutSeconds: (j['replyTimeoutSeconds'] as num?)?.toDouble() ?? d.replyTimeoutSeconds,
       chatHistoryTurns: (j['chatHistoryTurns'] as num?)?.toInt() ?? d.chatHistoryTurns,
+      brain: j['brain'] as String? ?? d.brain,
+      localBrain: BrainSpec.fromJson(j['localBrain'] as Map<String, dynamic>?),
       claudeModel: j['claudeModel'] as String? ?? d.claudeModel,
       claudeEffort: j['claudeEffort'] as String? ?? d.claudeEffort,
       apiBaseUrl: j['apiBaseUrl'] as String? ?? d.apiBaseUrl,
@@ -350,6 +417,17 @@ class AppConfig {
       }
     }
 
+    Knowledge? knowledge;
+    final brain = w['brainFile'] as String?;
+    if (brain != null && exists('$brainDir$brain', id) && exists('${brainDir}common.txt', id)) {
+      knowledge = Knowledge.parse(
+        await rootBundle.loadString('$brainDir$brain'),
+        await rootBundle.loadString('${brainDir}common.txt'),
+        name: name,
+        artist: artist,
+      );
+    }
+
     return WallSpec(
       id: id,
       name: name,
@@ -360,7 +438,8 @@ class AppConfig {
       voice: voice,
       story: story,
       lines: lines,
-      persona: persona,
+      persona: persona ?? knowledge?.persona,
+      knowledge: knowledge,
       manualTrigger: manualTrigger,
       restoreSeconds: ((face['restore'] as Map<String, dynamic>?)?['seconds'] as num?)?.toDouble() ?? 3,
     );

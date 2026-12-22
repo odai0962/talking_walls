@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- الكاميرا للـ AR، المايك لأبو حسن، والنت لـ Claude -->
+    <!-- الكاميرا للـ AR، المايك عشان نحكي مع الحيطان، والنت لتنزيل النموذج مرة وحدة (و Claude إذا اخترتوه) -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />

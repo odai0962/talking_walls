@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../audio/envelope.dart';
 import '../audio/voice.dart';
 import '../chat/claude.dart';
 import '../chat/ears.dart';
+import '../chat/local_brain.dart';
 import '../config/wall_config.dart';
 import '../native/ar_bridge.dart';
 
@@ -18,7 +20,7 @@ enum WallMode {
   storyPaused, // ضاعت: الصوت وقف، ولما ترجع بيكمل
   storyDone, // خلص، بيرمش وفي زر "احكيلي مرة تانية"
   greeting, // أبو حسن بيسلّم
-  idle, // أبو حسن: اضغط واحكي
+  idle, // اضغط واحكي
   listening, // عم بسمع
   thinking, // بيحك دقنه
   speaking, // بيرد
@@ -54,14 +56,19 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
           model: config.settings.claudeModel,
           effort: config.settings.claudeEffort,
           baseUrl: config.settings.apiBaseUrl,
-        ) {
+        ),
+        brain = LocalBrain(config.settings.localBrain) {
     lines = LineResolver(tts);
+    brain.addListener(_onBrain);
   }
 
   final AppConfig config;
   final Tts tts;
   final Ears ears;
   final ClaudeClient claude;
+
+  /// النموذج المجاني جوّا الموبايل.
+  final LocalBrain brain;
   late final LineResolver lines;
 
   AppSettings get settings => config.settings;
@@ -92,10 +99,19 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   Set<String> get trackedWalls => Set.unmodifiable(_tracked);
 
   bool get canTalk =>
-      active?.type == WallType.chat &&
+      (active?.canChat ?? false) &&
       faceVisible &&
       !micDenied &&
-      (mode == WallMode.idle || mode == WallMode.speaking || mode == WallMode.greeting);
+      const {
+        WallMode.idle,
+        WallMode.speaking,
+        WallMode.greeting,
+        WallMode.story,
+        WallMode.storyDone,
+      }.contains(mode);
+
+  /// بعد الرد: حيط القصة بيرجع لزر "احكيلي مرة تانية"، وأبو حسن بيستنّى سؤال.
+  WallMode _rest(WallSpec wall) => wall.type == WallType.story ? WallMode.storyDone : WallMode.idle;
 
   // ------------------------------------------------------------ داخلي
   final Map<String, WallSession> _sessions = {};
@@ -117,6 +133,21 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   Envelope? _silentEnv;
   DateTime? _silentStart;
 
+  bool _awake = false;
+
+  void _onBrain() {
+    _keepAwake();
+    notifyListeners();
+  }
+
+  /// الشاشة ما بتطفي والكاميرا شغّالة، ولا وقت تنزيل النموذج.
+  void _keepAwake() {
+    final on = _tick != null || brain.state == BrainState.downloading;
+    if (on == _awake) return;
+    _awake = on;
+    unawaited(WakelockPlus.toggle(enable: on).catchError((Object _) {}));
+  }
+
   WallSession _session(String id) => _sessions.putIfAbsent(id, () => WallSession(config.wall(id)!));
 
   void _log(String line) {
@@ -137,6 +168,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _events ??= ArBridge.events.listen(_onEvent, onError: (Object e) => _log('أحداث: $e'));
     _lastTick = DateTime.now();
     _tick ??= Timer.periodic(const Duration(milliseconds: 33), _onTick);
+    _keepAwake();
     for (final p in config.problems) {
       _log('إعدادات: $p');
     }
@@ -147,6 +179,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _pauseEverything();
     _tick?.cancel();
     _tick = null;
+    _keepAwake();
     _events?.cancel();
     _events = null;
     arReady = false;
@@ -157,6 +190,8 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     stop();
     _testPlayer?.dispose();
+    brain.removeListener(_onBrain);
+    brain.dispose();
     for (final s in _sessions.values) {
       s.completion?.cancel();
       s.player.dispose();
@@ -166,6 +201,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
 
   /// بنجهّز الجمل الثابتة كملفات صوت من قبل: بتشتغل فوراً، وبدون نت.
   Future<void> prewarm() async {
+    unawaited(brain.prepare());
     try {
       voiceStatus = await tts.status();
       _log('خدمة الصوت: $voiceStatus');
@@ -182,7 +218,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     for (final wall in config.walls) {
       final items = <LineSpec>[
         if (wall.story != null && !wall.story!.isEmpty) wall.story!,
-        if (wall.type == WallType.chat)
+        if (wall.type == WallType.chat || wall.canChat)
           for (final key in defaultChatLines.keys) _line(wall, key),
       ];
       for (final line in items) {
@@ -215,11 +251,11 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _manual = false;
     unawaited(ears.cancel());
     for (final s in _sessions.values) {
+      s.history.clear();
       if (s.wall.type == WallType.story) {
         unawaited(s.player.pause());
       } else {
         unawaited(s.player.stop());
-        s.history.clear();
       }
     }
     _tracked.clear();
@@ -331,6 +367,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _stopFallback();
     final s = _session(id);
     _log('انعرف: ${wall.name}');
+    if (wall.canChat && settings.brain != 'claude') unawaited(brain.warmUp(wall.knowledge!));
     if (wall.hasRestore && !s.restored) {
       _restore = 0;
       _face = 0;
@@ -350,12 +387,12 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     final s = _sessions[id];
     if (s == null) return;
     _gen++;
+    unawaited(ears.cancel());
+    s.history.clear();
     if (s.wall.type == WallType.story) {
       unawaited(s.player.pause());
     } else {
-      unawaited(ears.cancel());
       unawaited(s.player.stop());
-      s.history.clear();
     }
   }
 
@@ -369,14 +406,14 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _gen++;
     _stopFallback();
     subtitle = null;
+    // المحادثة بتتذكر آخر كم سؤال لحد ما الرسمة تضيع
+    unawaited(ears.cancel());
+    s.history.clear();
     if (s.wall.type == WallType.story) {
       unawaited(s.player.pause());
       mode = (s.storyStarted && !s.storyDone) ? WallMode.storyPaused : WallMode.searching;
     } else {
-      // المحادثة بتتذكر آخر كم سؤال لحد ما الرسمة تضيع
-      unawaited(ears.cancel());
       unawaited(s.player.stop());
-      s.history.clear();
       mode = WallMode.searching;
     }
     for (final other in _tracked) {
@@ -390,8 +427,14 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
 
   // ------------------------------------------------------------ الحكي
 
-  LineSpec _line(WallSpec wall, String key) =>
-      wall.lines[key] ?? LineSpec(text: defaultChatLines[key] ?? '');
+  /// الجمل الجاهزة مكتوبة بلسان أبو حسن، وكل حيط بيحط كلمته بدل "يا عمي".
+  LineSpec _line(WallSpec wall, String key) {
+    final own = wall.lines[key];
+    if (own != null) return own;
+    final word = wall.knowledge?.vocative ?? '';
+    final text = defaultChatLines[key] ?? '';
+    return LineSpec(text: word.isEmpty ? text : text.replaceAll('يا عمي', word));
+  }
 
   Future<void> _startWall(WallSpec wall, WallSession s) async {
     final gen = _gen;
@@ -542,7 +585,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _say(WallSession s, String key, int gen) =>
       _playLine(s, _line(s.wall, key), gen,
-          pending: WallMode.speaking, during: WallMode.speaking, after: WallMode.idle);
+          pending: WallMode.speaking, during: WallMode.speaking, after: _rest(s.wall));
 
   // ------------------------------------------------------------ أزرار
 
@@ -597,6 +640,11 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     final gen = _gen;
     _stopFallback();
     subtitle = null;
+    if (wall.type == WallType.story) {
+      // المشغّل رح يصير للردود، فالقصة ما بتكمّل من نصها (في زر "احكيلي مرة تانية")
+      s.storyStarted = true;
+      s.storyDone = true;
+    }
     await s.player.stop();
 
     if (!ears.ready) {
@@ -608,13 +656,18 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
         micDenied = true;
         _log(ears.denied ? 'إذن المايك مرفوض' : 'التعرّف على الكلام مش متاح بالموبايل');
         _gen++;
-        await _startWall(wall, s);
+        if (wall.type == WallType.story) {
+          mode = WallMode.storyDone;
+          notifyListeners();
+        } else {
+          await _startWall(wall, s);
+        }
         return;
       }
       _log('لغة السمع: ${ears.localeId}');
       if (!_pressing) {
         // أول ضغطة كانت بس لإعطاء الإذن
-        mode = WallMode.idle;
+        mode = _rest(wall);
         notifyListeners();
         return;
       }
@@ -626,7 +679,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       await ears.start();
     } catch (e) {
       _log('سمع: $e');
-      mode = WallMode.idle;
+      mode = _rest(wall);
       notifyListeners();
     }
   }
@@ -656,36 +709,63 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _log('سمعت: ${heard.text}');
     notifyListeners();
 
-    try {
-      final reply = await claude.reply(
-        system: wall.persona ?? '',
-        history: List.of(s.history),
-        userText: heard.text,
-        timeout: Duration(milliseconds: (settings.replyTimeoutSeconds * 1000).round()),
-      );
-      if (gen != _gen) return;
-      lastReply = reply;
-      _log('${wall.name}: $reply');
-      s.history
-        ..add(ChatTurn('user', heard.text))
-        ..add(ChatTurn('assistant', reply));
-      while (s.history.length > settings.chatHistoryTurns * 2) {
-        s.history.removeRange(0, 2);
-      }
-      // بيضل يحك دقنه لحد ما الصوت يجهز
-      await _playLine(s, LineSpec(text: reply), gen,
-          during: WallMode.speaking, after: WallMode.idle, keep: false);
-    } on ChatException catch (e) {
-      if (gen != _gen) return;
-      _log('Claude: $e');
-      if (e.kind == ChatFailure.auth) devError = e.detail;
-      final key = switch (e.kind) {
-        ChatFailure.offline => 'offline',
-        ChatFailure.slow => 'slow',
-        _ => 'confused',
-      };
-      await _say(s, key, gen);
+    final (reply, fixed) = await think(wall, heard.text, List.of(s.history));
+    if (gen != _gen) return;
+    lastReply = reply;
+    _log('${wall.name}: $reply');
+    s.history
+      ..add(ChatTurn('user', heard.text))
+      ..add(ChatTurn('assistant', reply));
+    while (s.history.length > settings.chatHistoryTurns * 2) {
+      s.history.removeRange(0, 2);
     }
+    // بيضل يفكّر لحد ما الصوت يجهز. الأجوبة المكتوبة بينحفظ صوتها، فالمرة الجاي بتطلع فوراً
+    await _playLine(s, LineSpec(text: reply), gen,
+        during: WallMode.speaking, after: _rest(wall), keep: fixed);
+  }
+
+  /// جواب الحيط: (النص، هل هو جواب مكتوب من قبل).
+  ///
+  /// أول إشي الأجوبة المكتوبة (assets/brain)، بعدين النموذج المجاني جوّا الموبايل.
+  /// Claude بس إذا settings.brain = claude وفي مفتاح.
+  Future<(String, bool)> think(WallSpec wall, String heard, List<ChatTurn> history) async {
+    final k = wall.knowledge;
+    if (k == null) return ('سامحني، ما فهمت عليك.', true);
+    final found = k.find(heard);
+    _log('مصدر الجواب: ${found.source}');
+    if (found.answer != null) return (found.answer!, true);
+
+    if (settings.brain == 'claude' && claude.isConfigured) {
+      try {
+        final reply = await claude.reply(
+          system: wall.persona ?? k.persona,
+          history: history,
+          userText: heard,
+          timeout: Duration(milliseconds: (settings.replyTimeoutSeconds * 1000).round()),
+        );
+        return (reply, false);
+      } on ChatException catch (e) {
+        _log('Claude: $e');
+        if (e.kind == ChatFailure.auth) devError = e.detail;
+      }
+    }
+    if (brain.isReady) {
+      try {
+        final reply = await brain.reply(
+          knowledge: k,
+          // المحادثة الطويلة بتبطّئ الموبايل: آخر سؤالين بيكفّوا
+          history: history.length > 4 ? history.sublist(history.length - 4) : history,
+          examples: found.examples,
+          userText: heard,
+          timeout: Duration(milliseconds: (settings.localBrain.timeoutSeconds * 1000).round()),
+        );
+        if (reply != null) return (reply, false);
+        _log('جواب النموذج ما نفع');
+      } catch (e) {
+        _log('النموذج: $e');
+      }
+    }
+    return (k.pick('مش فاهم'), true);
   }
 
   /// زر مخفي: بيشغّل صوت حيط عليه manualTrigger بدون تعرّف (OQ-005).

@@ -54,3 +54,7 @@ secrets.json
 # صور الجداريات من النت: حقوقها لأصحابها، فما بتنرفع على الريبو العام.
 # انسخها لمجلد assets/walls/ يدوياً (وعالماك كمان).
 assets/walls/real_*.jpg
+
+# ملفات الأصوات كبيرة، وبتنزل بأمر واحد: dart run tools/get_voices.dart
+assets/voice/kareem.*
+assets/voice/nabra.*

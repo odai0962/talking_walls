@@ -34,5 +34,17 @@ void main() {
     expect(c.wall('fountain')!.images, isEmpty);
     expect(c.wall('erased_wall'), isNull);
     expect(c.settings.claudeModel, 'claude-opus-5-5');
+
+    // الكل ببلاش وجوّا الموبايل: صوت محلي ونموذج محلي، وكل الحيطان بترد
+    expect(c.settings.brain, 'local');
+    expect(c.settings.localBrain.sha256, hasLength(64));
+    for (final w in c.walls) {
+      expect(w.canChat, isTrue, reason: w.id);
+      expect(w.voice.isLocal, isTrue, reason: w.id);
+    }
+    expect(abu.voice.engine, 'kareem');
+    expect(abu.voice.enginePitch, lessThan(1));
+    expect(c.wall('fountain')!.voice.engine, 'nabra');
+    expect(abu.knowledge!.find('مين رسمك').answer, contains('Snarf'));
   });
 }

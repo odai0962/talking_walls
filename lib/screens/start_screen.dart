@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../chat/local_brain.dart';
 import '../controller/walls_controller.dart';
 import '../native/ar_bridge.dart';
 import '../ui/theme.dart';
@@ -110,7 +111,7 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
 
   Widget _build(BuildContext context) {
     final c = widget.controller;
-    final keyMissing = c.config.walls.any((w) => w.persona != null) && !c.claude.isConfigured;
+    final keyMissing = c.settings.brain == 'claude' && !c.claude.isConfigured;
     return Scaffold(
       body: Container(
         decoration: const BoxDecoration(
@@ -164,7 +165,9 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
                       child: const Text('افتح الإعدادات'),
                     ),
                 ],
-                const Spacer(flex: 3),
+                const Spacer(flex: 2),
+                if (c.settings.brain != 'claude') _BrainCard(brain: c.brain),
+                const Spacer(),
                 // ملاحظات للمطوّر بس
                 if (keyMissing)
                   const _DevNote('مفتاح Claude مش محطوط، أبو حسن ما رح يقدر يرد (شوف README).'),
@@ -183,6 +186,55 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+}
+
+/// تنزيل عقل الحيطان المجاني: مرة وحدة، وبموافقة المستخدم لأنه كبير.
+class _BrainCard extends StatelessWidget {
+  const _BrainCard({required this.brain});
+
+  final LocalBrain brain;
+
+  @override
+  Widget build(BuildContext context) {
+    final mb = (brain.spec.bytes / 1000000).round();
+    final done = (brain.received / 1000000).round();
+    final dim = TextStyle(fontSize: 14, color: WallsColors.sand.withValues(alpha: 0.75));
+    Widget button(String label) => OutlinedButton.icon(
+          onPressed: brain.download,
+          icon: const Icon(Icons.download),
+          label: Text(label),
+        );
+    final children = switch (brain.state) {
+      BrainState.checking => <Widget>[],
+      BrainState.ready => [Text('الحيطان جاهزة تسمعك وترد عليك', style: dim)],
+      BrainState.loading => [Text('عم بصحّي عقل الحيطان...', style: dim)],
+      BrainState.verifying => [Text('عم بتأكد من الملف...', style: dim)],
+      BrainState.missing => [
+          Text(
+            'الحيطان بترد على أسئلة كتير من هلق. عشان تسولف معك بأي إشي، نزّل عقلها المجاني مرة وحدة، والأحسن عالواي فاي.',
+            textAlign: TextAlign.center,
+            style: dim,
+          ),
+          const SizedBox(height: 10),
+          button(done > 0 ? 'كمّل التنزيل ($done من $mb ميجا)' : 'نزّل عقل الحيطان ($mb ميجا)'),
+        ],
+      BrainState.failed => [
+          Text(brain.error ?? 'صار خطأ', textAlign: TextAlign.center, style: dim),
+          const SizedBox(height: 10),
+          button('جرّب كمان مرة'),
+        ],
+      BrainState.downloading => [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(value: brain.progress, minHeight: 10),
+          ),
+          const SizedBox(height: 8),
+          Text('عم ينزل: $done من $mb ميجا. خلّي التطبيق مفتوح.', style: dim),
+          TextButton(onPressed: brain.cancelDownload, child: const Text('وقّف')),
+        ],
+    };
+    return Column(mainAxisSize: MainAxisSize.min, children: children);
   }
 }
 

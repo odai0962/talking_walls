@@ -1,0 +1,39 @@
+# رخص الأشياء الجاهزة اللي بيستخدمها التطبيق
+
+| الإشي | شو بيعمل | الرخصة |
+|---|---|---|
+| [libtashkeel](https://github.com/mush42/libtashkeel) (`assets/voice/tashkeel.bin`، والكود منقول لـ Dart بملف `lib/voice/tashkeel.dart`) | بيحط الحركات | MIT، النص تحت |
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | محرّك الصوت | Apache 2.0 |
+| [llamadart](https://pub.dev/packages/llamadart) و [llama.cpp](https://github.com/ggml-org/llama.cpp) | محرّك النموذج | MIT |
+| [Jais 3 0.9B](https://huggingface.co/IFM/Jais-3-0.9B-GGUF) (بينزل من التطبيق) | عقل الحيطان | Apache 2.0 |
+| [Nabra-82M](https://huggingface.co/oddadmix/Nabra-82M-v0.1) (بينزل بـ `tools/get_voices.dart`) | صوت النافورة | Apache 2.0 |
+| kareem من [Piper](https://github.com/rhasspy/piper) (بينزل بـ `tools/get_voices.dart`) | صوت أبو حسن والغزال | **مش واضحة** |
+
+**عن صوت kareem:** بطاقته بتقول "الرخصة: شوف الرابط"، والرابط (بيانات التدريب) محذوف. وهو متدرّب فوق صوت إنجليزي اسمه lessac إله رخصته الخاصة. للتجربة والتصوير الداخلي تمام، بس قبل نشر التطبيق أو استخدامه بدعاية، خدوا موافقة أو بدّلوه بـ `nabra` أو بتسجيل حقيقي.
+
+## libtashkeel
+
+```
+MIT License
+
+Copyright (c) 2023 Musharraf
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
