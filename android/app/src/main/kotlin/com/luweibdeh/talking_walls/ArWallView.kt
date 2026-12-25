@@ -74,7 +74,12 @@ internal class FaceAnimator {
     var headRoll = 0f
         private set
     private var riseLinear = 0f
-    private var talk = 0f
+    private var lookDown = 0f
+
+    /** قديش بيحكي هلق (0..1، ناعم)، وموجة اللمعة على الحروف حوالين تمه. */
+    var talk = 0f
+        private set
+    val glintPhase: Float get() = (7f * time) % 6.2831855f
     private var viewer = 0f
     private var viewerUp = 0f
 
@@ -90,7 +95,10 @@ internal class FaceAnimator {
         rise = riseLinear * riseLinear * (3f - 2f * riseLinear)
         talk += ((if (mouth > 0.06f) 1f else 0f) - talk) * min(1f, dt * 3f)
         breath = 0.05f * sin(1.5f * time)
-        headPitch = 0.012f * sin(0.9f * time) + talk * (0.020f * sin(5.1f * time) + 0.012f * sin(8.3f * time + 1f)) - 0.05f * think
+        // إذا الرسمة عالية والشخص تحت، الراس بينزل شوي لعنده
+        lookDown += (0.08f * viewerUp - lookDown) * min(1f, dt * 3f)
+        headPitch = 0.012f * sin(0.9f * time) + talk * (0.020f * sin(5.1f * time) + 0.012f * sin(8.3f * time + 1f)) -
+            0.05f * think + lookDown
         val yaw = 0.014f * sin(0.6f * time + 0.7f) + talk * 0.014f * sin(2.3f * time) + 0.10f * viewer
         headYaw += (yaw - headYaw) * min(1f, dt * 5f)
         headRoll = 0.008f * sin(0.5f * time + 2f) + talk * 0.008f * sin(3.1f * time)
@@ -157,6 +165,7 @@ internal class FaceAnimator {
         riseLinear = 0f
         rise = 0f
         headYaw = 0f
+        lookDown = 0f
     }
 }
 

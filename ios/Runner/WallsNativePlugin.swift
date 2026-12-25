@@ -23,6 +23,8 @@ struct FacePartSpec {
   var style: String = "sticker"
   /// ميلان خط العين أو الشفايف بالرسمة (للـ 3D).
   var tilt: CGFloat = 0
+  /// قوس خط الشفايف: قديش الزوايا أوطى من النص.
+  var bow: CGFloat = 0
 
   var isWarp: Bool { return style == "warp" }
 }
@@ -34,6 +36,10 @@ struct ReliefSpec {
   let neckX: CGFloat
   let neckY: CGFloat
   let light: CGFloat
+  /// الحروف حوالين التم بتلمع وهو بيحكي (0 = بلا).
+  let glint: CGFloat
+  /// جفن من حروف: قديش تحت العين بناخد جلده (بطول العين). 0 = جفن ممدود عادي.
+  let lid: CGFloat
 }
 
 struct WallSpec {
@@ -204,13 +210,13 @@ final class WallsNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
           kind: kind, asset: asset,
           x: number(p["x"]), y: number(p["y"]), w: number(p["w"]), h: number(p["h"]),
           flipX: (p["flipX"] as? NSNumber)?.boolValue ?? false,
-          style: p["style"] as? String ?? "sticker", tilt: number(p["tilt"]))
+          style: p["style"] as? String ?? "sticker", tilt: number(p["tilt"]), bow: number(p["bow"]))
       }
       var relief: ReliefSpec? = nil
       if let r = w["relief"] as? [String: Any], let asset = r["asset"] as? String {
         relief = ReliefSpec(
           asset: asset, depth: number(r["depth"]), neckX: number(r["neckX"]), neckY: number(r["neckY"]),
-          light: number(r["light"]))
+          light: number(r["light"]), glint: number(r["glint"]), lid: number(r["lid"]))
       }
       return WallSpec(id: id, images: images, parts: parts, relief: relief)
     }

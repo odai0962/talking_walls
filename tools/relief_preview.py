@@ -4,6 +4,7 @@
     python tools/relief_preview.py abu_husam --out abu.mp4
     python tools/relief_preview.py abu_husam --out abu.jpg     (6 لقطات بصورة)
     python tools/relief_preview.py ghazal --out ghazal.jpg     (رسمة مستوية بلا relief)
+    python tools/relief_preview.py mannequin --below 35 --out m.jpg   (الناس بتشوفها من تحت)
 
 بيشغّل نفس ملفات الـ shader اللي بالتطبيق (assets/shaders/relief.*) على كرت
 الشاشة، فاللي بتشوفه هون هو اللي بيطلع عالموبايل. الكاميرا الوهمية بتلف من
@@ -95,6 +96,7 @@ class Relief:
         vbo, ibo = self.ctx.buffer(data.tobytes()), self.ctx.buffer(idx.tobytes())
         self.vao = self.ctx.vertex_array(self.prog, [(vbo, '2f 4f 2f', 'a_Uv', 'a_Shape', 'a_Fill')], ibo)
         self.mask = self.ctx.texture((mask.shape[1], mask.shape[0]), 1, mask.tobytes(), alignment=1)
+        self.mask.repeat_x = self.mask.repeat_y = False
         self.back = self.ctx.program(
             vertex_shader='#version 330\nin vec2 p; out vec2 n; void main(){n=p; gl_Position=vec4(p,0.,1.);}',
             fragment_shader='#version 330\nuniform sampler2D c; uniform mat3 m; in vec2 n; out vec4 o;'
@@ -107,7 +109,7 @@ class Relief:
 
     def draw(self, frame, mvp, size_m, s, figure=True):
         """frame: صورة الكاميرا BGR. mvp: من الحيط للشاشة. size_m: (عرض، طول) الرسمة.
-        s: rise, breath, blink, gaze, mouth, head (pitch, yaw, roll بالراديان)."""
+        s: rise, breath, blink, gaze, mouth, glint, head (pitch, yaw, roll بالراديان)."""
         gl, ctx = self.gl, self.ctx
         fh, fw = frame.shape[:2]
         if self.cam is None or self.cam.size != (fw, fh):
@@ -144,7 +146,9 @@ class Relief:
             eyes = [face['leftEye'], face['rightEye']]
             p['u_Eyes'].write(np.float32([box(e) for e in eyes]).tobytes())
             p['u_Mouth'] = box(face['mouth'])
-            p['u_Tilt'] = tuple(q.get('tilt', 0) for q in eyes + [face['mouth']])
+            p['u_Tilt'] = (*(q.get('tilt', 0) for q in eyes + [face['mouth']]), face['mouth'].get('bow', 0))
+            amount, phase = s.get('glint', (0, 0))
+            p['u_Glint'] = (r.get('glint', 0) * amount * rise, phase, r.get('lid', 0))
             p['u_Face'] = (s.get('blink', 0), *s.get('gaze', (0, 0)), s.get('mouth', 0))
             for layer in layers:
                 move = (rise, s.get('breath', 0), layer, r.get('light', 0.35))
@@ -175,15 +179,16 @@ def look_at(size, eye, target, fov_y, near=0.05, far=100):
     return proj @ view
 
 
-def motion(t, talk, viewer=0.0, rise=1.0):
+def motion(t, talk, viewer=0.0, rise=1.0, below=0.0):
     """نفس حركة FaceAnimator بالتطبيق: نفَس، هزّة راس خفيفة، ورمشة."""
     s = math.sin
-    head = (0.012 * s(0.9 * t) + talk * (0.020 * s(5.1 * t) + 0.012 * s(8.3 * t + 1)),
+    head = (0.012 * s(0.9 * t) + talk * (0.020 * s(5.1 * t) + 0.012 * s(8.3 * t + 1)) + 0.08 * below,
             0.014 * s(0.6 * t + 0.7) + talk * 0.014 * s(2.3 * t) + 0.10 * viewer,
             0.008 * s(0.5 * t + 2) + talk * 0.008 * s(3.1 * t))
     b = (t % 3.4) / 0.17
     return {'rise': rise, 'breath': 0.05 * s(1.5 * t), 'head': head,
-            'blink': max(0.0, 1 - abs(2 * b - 1)) if b < 1 else 0.0, 'gaze': (max(-1, min(1, 1.2 * viewer)), 0.0)}
+            'blink': max(0.0, 1 - abs(2 * b - 1)) if b < 1 else 0.0, 
+            'gaze': (max(-1, min(1, 1.2 * viewer)), max(-1, min(1, 0.6 * below))), 'glint': (talk, 7 * t % (2 * math.pi))}
 
 
 def fake_speech(t):
@@ -198,6 +203,7 @@ def main():
     ap.add_argument('wall')
     ap.add_argument('--out', default='relief_preview.mp4')
     ap.add_argument('--seconds', type=float, default=10)
+    ap.add_argument('--below', type=float, default=4, help='من كم درجة تحت بيطلّع عليها الواحد')
     args = ap.parse_args()
     wall = load_wall(args.wall)
     ref = wall['referenceImages'][0]
@@ -206,10 +212,11 @@ def main():
     size_m = (width, width * img.shape[0] / img.shape[1])
     size = (720, 900)
     r = Relief(wall, size)
+    below = math.radians(args.below)
 
     def shot(t, angle, s):
         d = 1.55 * width
-        eye = (math.sin(angle) * d, math.cos(angle) * d, 0.1 * width)
+        eye = (math.sin(angle) * math.cos(below) * d, math.cos(angle) * math.cos(below) * d, math.sin(below) * d)
         mvp = look_at(size, eye, (0, 0, 0), math.radians(46))
         # صورة الكاميرا: الحيط المستوي من هاي الزاوية
         q = np.float64([[-.5, 0, -.5], [.5, 0, -.5], [.5, 0, .5], [-.5, 0, .5]]) * [size_m[0], 1, size_m[1]]
@@ -232,7 +239,7 @@ def main():
             rise = min(1, max(0, t - 0.5) / 1.5)
             rise = rise * rise * (3 - 2 * rise)
             talk = 1.0 if t > 2 else 0.0
-            s = motion(t, talk, ang, rise)
+            s = motion(t, talk, ang, rise, below)
             s['mouth'] = fake_speech(t) * talk
             for p in st.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(shot(t, ang, s)), format='bgr24')):
                 c.mux(p)
@@ -242,8 +249,8 @@ def main():
     else:
         cells = []
         for ang, rise, mouth, blink in ((0, 0, 0, 0), (0, 1, 0, 0), (-0.55, 1, 0, 0), (0.55, 1, 0, 0), (0, 1, 1, 0), (0.2, 1, 0.4, 1)):
-            s = motion(1, 0, ang, rise)
-            s.update(mouth=mouth, blink=blink)
+            s = motion(1, 0, ang, rise, below)
+            s.update(mouth=mouth, blink=blink, glint=(mouth, 1.0))
             cells.append(shot(1, ang, s))
         ok, buf = cv2.imencode('.jpg', np.vstack([np.hstack(cells[:3]), np.hstack(cells[3:])]), [1, 90])
         buf.tofile(args.out)

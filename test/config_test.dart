@@ -10,7 +10,7 @@ void main() {
       // ignore: avoid_print
       print('problem: $p');
     }
-    expect(c.walls.map((w) => w.id), ['abu_husam', 'fountain']);
+    expect(c.walls.map((w) => w.id), ['abu_husam', 'mannequin', 'fountain']);
 
     final abu = c.wall('abu_husam')!;
     expect(abu.type, WallType.chat);
@@ -33,6 +33,18 @@ void main() {
     expect(abu.toNative()['relief'], containsPair('asset', 'assets/walls/abu_husam.relief'));
     expect(abu.parts.last.tilt, isNot(0));
     expect(abu.lines.keys, containsAll(['greeting', 'offline', 'didntHear']));
+    // ست المانيكان: على بناية، عيونها وتمها مايلين، والحروف بتلمع حوالين تمها
+    final lady = c.wall('mannequin')!;
+    expect(lady.type, WallType.story);
+    expect(lady.artist, 'يزن حلواني');
+    expect(lady.story!.text, contains('المانيكان'));
+    expect(lady.parts.map((p) => p.kind).toList(), ['eye', 'eye', 'mouth']);
+    expect(lady.parts.last.bow, greaterThan(0));
+    expect(lady.toNative()['relief'], allOf(containsPair('glint', 0.22), containsPair('lid', 2.4)));
+    expect((lady.toNative()['parts']! as List).last, containsPair('bow', 0.016));
+    expect(abu.relief!.lid, 0);
+    expect(lady.voice.engine, 'nabra');
+    expect(lady.lines['didntHear']!.text, isNot(contains('عمي')));
     // الغزال متخبّي بهاي النسخة، وملفاته موجودة
     expect(c.wall('ghazal'), isNull);
     expect(c.problems.where((p) => p.startsWith('ghazal')), isEmpty);

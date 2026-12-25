@@ -5,18 +5,19 @@ precision highp samplerExternalOES;
 // كل بكسل بياخد لونه من الكاميرا الحية، من مكانه المستوي عالحيط. فألوان الرسمة
 // والضو والتشققات كلها حقيقية، وما في أي لون من عندنا.
 uniform samplerExternalOES u_Cam;
-uniform sampler2D u_Mask;
+uniform sampler2D u_Mask;  // 1 the figure, 0.5 wall right behind it (filled), 0 the wall as it is
 uniform mat4 u_MvpF;
 uniform vec3 u_SizeF;
 uniform mat3 u_NdcToUv;
 uniform vec4 u_MoveF;
 uniform vec4 u_Eyes[2];  // x, y, w, h (w = 0: none)
 uniform vec4 u_Mouth;
-uniform vec3 u_Tilt;     // slope of each eye and of the lips on the picture
+uniform vec4 u_Tilt;     // slope of each eye and of the lips on the picture, and how much the lips curve
 uniform vec4 u_Face;     // blink, gaze x, gaze y, mouth opening
+uniform vec3 u_Glint;    // letters around the mouth catch the light: strength, phase. z: lids made of letters
 
 in vec2 v_Uv;
-in vec2 v_Fill;
+in vec3 v_Fill;
 in float v_Shade;
 out vec4 o_Color;
 
@@ -55,13 +56,13 @@ vec4 eyeSource(vec2 uv, vec4 box, float tilt) {
 // Lower lip and chin go down, the upper lip lifts a little.
 // z: how far inside the mouth this point is. 0 = on the skin, negative = the soft
 // darkening where a lip turns inwards.
-vec3 mouthSource(vec2 uv, vec4 box, float tilt) {
+vec3 mouthSource(vec2 uv, vec4 box, float tilt, float bow) {
   float a = box.z * 0.5;
   float h = box.w;
   float up = 1.6 * h;
   float down = 5.0 * h;
   float dx = (uv.x - box.x) / a;
-  float v = uv.y - tilt * (uv.x - box.x) - box.y;
+  float v = uv.y - tilt * (uv.x - box.x) - bow * dx * dx - box.y;
   if (abs(dx) >= 1.5 || v < -up || v > down) return vec3(uv, 0.0);
   // round lips near the mouth, a wide soft pull on the cheeks and the chin
   float lips = max(0.0, 1.0 - dx * dx);
@@ -89,17 +90,11 @@ vec3 camera(vec2 uv) {
   return texture(u_Cam, t).rgb;
 }
 
-void main() {
-  if (u_MoveF.z < 0.5) {
-    o_Color = vec4(camera(v_Uv + v_Fill) * v_Shade, 1.0);
-    return;
-  }
-  // وهي مستوية تماماً ما في قصّ أبداً: نفس بكسلات الكاميرا
-  float mask = texture(u_Mask, v_Uv).r;
-  float alpha = mix(1.0, mask, smoothstep(0.0, 0.12, u_MoveF.x));
-  if (alpha < 0.004) discard;
-  vec2 uv = v_Uv;
-  float shade = v_Shade;
+// The figure's paint at one place on the picture, with the lids and lips where they are now.
+vec3 painted(vec2 at) {
+  vec2 uv = at;
+  float shade = 1.0;
+  float lid = 0.0;
   float soft = 0.0;
   float slope = 0.0;
   float grain = 0.0;
@@ -111,17 +106,18 @@ void main() {
     if (e.z > 0.0) {
       soft = e.z;
       slope = i == 0 ? u_Tilt.x : u_Tilt.y;
-      grain = 1.35 * u_Eyes[i].w;
+      lid = e.z / (0.04 * u_Eyes[i].z);
+      grain = (u_Glint.z > 0.0 ? u_Glint.z : 1.35) * u_Eyes[i].w;
     }
   }
   if (u_Mouth.z > 0.0) {
-    vec3 m = mouthSource(uv, u_Mouth, u_Tilt.z);
+    vec3 m = mouthSource(uv, u_Mouth, u_Tilt.z, u_Tilt.w);
     uv = m.xy;
     if (m.z > 0.0) {
       // جوّا التم: لون الخط الغامق اللي بين الشفايف بالرسمة نفسها، وأغمق لجوّا
       soft = 0.07 * u_Mouth.z;
       slope = u_Tilt.z;
-      shade *= mix(0.62, 0.4, smoothstep(0.0, 0.3, m.z)) + 0.3 * smoothstep(0.6, 1.0, m.z);
+      shade *= mix(0.62, 0.4, smoothstep(0.0, 0.3, m.z)) + 0.15 * smoothstep(0.6, 1.0, m.z);
       grain = 0.0;
     } else {
       shade *= 1.0 + m.z;
@@ -131,13 +127,64 @@ void main() {
   if (soft > 0.0) {
     vec2 s = vec2(soft, soft * slope);
     color = (color + camera(uv - 2.0 * s) + camera(uv - s) + camera(uv + s) + camera(uv + 2.0 * s)) * 0.2;
-    if (grain > 0.0) {
+    if (grain > 0.0 && u_Glint.z > 0.0) {
+      // وجه مرسوم من حروف: الجفن بياخد حروف حقيقية من الخد تحت العين، وبيضل أغمق منه شوي
+      color = mix(color, camera(at + vec2(0.0, grain)) * 0.78, lid);
+    } else if (grain > 0.0) {
       // الجفن الممدود بيطلع ناعم زيادة: بنرجّعله خشونة الحيط من تحت العين بشوي
-      vec2 g = v_Uv + vec2(0.0, grain);
+      vec2 g = at + vec2(0.0, grain);
       vec2 r = vec2(0.3 * soft, 0.0);
       color += camera(g) - 0.25 * (camera(g - r) + camera(g + r) + camera(g - r.yx) + camera(g + r.yx));
       color = max(color, 0.0);
     }
   }
-  o_Color = vec4(color * shade * alpha, alpha);
+  if (u_Glint.x > 0.0) {
+    // وهي بتحكي: موجة ضو خفيفة بتطلع من الشفايف، والحروف الفاتحة بس بتلقطها
+    float r = length((at - u_Mouth.xy) * vec2(1.0, u_SizeF.y / u_SizeF.x)) / max(u_Mouth.z, 1e-4);
+    float wave = 0.5 + 0.5 * cos(2.2 * r - u_Glint.y);
+    wave *= wave * wave * smoothstep(0.5, 0.9, r) * (1.0 - smoothstep(1.6, 3.6, r));
+    if (wave > 0.01) {
+      vec2 s = vec2(0.12 * u_Mouth.z, 0.0);
+      vec3 around = 0.25 * (camera(uv - s) + camera(uv + s) + camera(uv - s.yx) + camera(uv + s.yx));
+      color *= 1.0 + u_Glint.x * wave * smoothstep(0.02, 0.2, dot(color - around, vec3(0.3333)));
+    }
+  }
+  return color * shade;
+}
+
+// A lid or a lip is moving here: its edge is sharp, so it needs finer sampling.
+bool moving(vec2 at) {
+  if (u_Face.x > 0.0) {
+    for (int i = 0; i < 2; i++) {
+      if (all(lessThan(abs(at - u_Eyes[i].xy), vec2(0.5, 1.2) * u_Eyes[i].zw))) return true;
+    }
+  }
+  vec2 m = at - u_Mouth.xy - vec2(0.0, u_Tilt.z * (at.x - u_Mouth.x));
+  return u_Face.w > 0.01 && abs(m.x) < 0.5 * u_Mouth.z && abs(m.y) < 1.3 * u_Mouth.w + abs(u_Tilt.w);
+}
+
+void main() {
+  vec2 dx = dFdx(v_Uv);
+  vec2 dy = dFdy(v_Uv);
+  float mask = 2.0 * texture(u_Mask, v_Uv).r;
+  if (u_MoveF.z < 0.5) {
+    vec3 wall = camera(v_Uv);
+    float fill = min(mask, 1.0) * v_Fill.z;
+    if (fill > 0.0) wall = mix(wall, camera(v_Uv + v_Fill.xy), fill);
+    o_Color = vec4(wall * v_Shade, 1.0);
+    return;
+  }
+  // وهي مستوية تماماً ما في قصّ أبداً: نفس بكسلات الكاميرا
+  mask = max(mask - 1.0, 0.0);
+  float alpha = mix(1.0, mask, smoothstep(0.0, 0.12, u_MoveF.x));
+  if (alpha < 0.004) discard;
+  int n = moving(v_Uv) ? 4 : 1;
+  vec2 o = n == 1 ? vec2(0.0) : vec2(0.125, 0.375);
+  vec3 color = vec3(0.0);
+  for (int k = 0; k < n; k++) {
+    color += painted(v_Uv + o.x * dx + o.y * dy);
+    o = vec2(-o.y, o.x);
+  }
+  color /= float(n);
+  o_Color = vec4(color * v_Shade * alpha, alpha);
 }

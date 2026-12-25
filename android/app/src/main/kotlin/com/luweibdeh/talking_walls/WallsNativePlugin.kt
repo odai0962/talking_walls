@@ -43,12 +43,24 @@ data class FacePart(
     val style: String = "sticker",
     /** ميلان خط العين أو الشفايف بالرسمة (للـ 3D). */
     val tilt: Float = 0f,
+    /** قوس خط الشفايف: قديش الزوايا أوطى من النص. */
+    val bow: Float = 0f,
 ) {
     val isWarp: Boolean get() = style == "warp"
 }
 
 /** الرسمة بتطلع 3D: ملف العمق، وقديش بتطلع (نسبة من عرضها)، ومكان الرقبة. */
-data class Relief(val asset: String, val depth: Float, val neckX: Float, val neckY: Float, val light: Float)
+data class Relief(
+    val asset: String,
+    val depth: Float,
+    val neckX: Float,
+    val neckY: Float,
+    val light: Float,
+    /** الحروف حوالين التم بتلمع وهو بيحكي (0 = بلا). */
+    val glint: Float = 0f,
+    /** جفن من حروف: قديش تحت العين بناخد جلده (بطول العين). 0 = جفن ممدود عادي. */
+    val lid: Float = 0f,
+)
 
 data class WallSpec(
     val id: String,
@@ -274,6 +286,7 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 flipX = it["flipX"] as? Boolean ?: false,
                 style = it["style"] as? String ?: "sticker",
                 tilt = ((it["tilt"] as? Number) ?: 0).toFloat(),
+                bow = ((it["bow"] as? Number) ?: 0).toFloat(),
             )
         }
         val relief = (w["relief"] as? Map<*, *>)?.let {
@@ -283,6 +296,8 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 neckX = (it["neckX"] as Number).toFloat(),
                 neckY = (it["neckY"] as Number).toFloat(),
                 light = (it["light"] as Number).toFloat(),
+                glint = ((it["glint"] as? Number) ?: 0).toFloat(),
+                lid = ((it["lid"] as? Number) ?: 0).toFloat(),
             )
         }
         WallSpec(w["id"] as String, images, parts, relief)

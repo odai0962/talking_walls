@@ -111,6 +111,7 @@ private struct FigureF {
   var mouth: SIMD4<Float>
   var tilt: SIMD4<Float>
   var face: SIMD4<Float>
+  var glint: SIMD4<Float>
 }
 
 private struct StickerV {
@@ -339,6 +340,7 @@ final class WallRenderer {
       } else if p.kind == "mouth" {
         mouth = box
         tilt[2] = Float(p.tilt)
+        tilt[3] = Float(p.bow)
       }
     }
 
@@ -353,9 +355,12 @@ final class WallRenderer {
       mvp: scene.mvp,
       headRot: WallRenderer.headRotation(pitch: a.headPitch * rise, yaw: a.headYaw * rise, roll: a.headRoll * rise),
       size: size, move: .zero, neck: neck)
+    let face = SIMD4<Float>(a.eyeClose * power, a.gazeX * power, a.gazeY * power, a.mouth * power)
+    let shine: Float = Float(shape?.0.glint ?? 0) * a.talk * rise
+    let glint = SIMD4<Float>(shine, a.glintPhase, Float(shape?.0.lid ?? 0), 0)
     var f = FigureF(
       mvp: scene.mvp, ndcToUv: ndcToUv, size: size, move: .zero, eyeA: eyes[0], eyeB: eyes[1], mouth: mouth,
-      tilt: tilt, face: SIMD4<Float>(a.eyeClose * power, a.gazeX * power, a.gazeY * power, a.mouth * power))
+      tilt: tilt, face: face, glint: glint)
 
     encoder.setRenderPipelineState(figurePipeline)
     encoder.setVertexBuffer(mesh.vertices, offset: 0, index: WallRenderer.vertexSlot)

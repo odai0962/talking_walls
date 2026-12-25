@@ -100,6 +100,7 @@ class FacePartSpec {
     this.flipX = false,
     this.style = 'sticker',
     this.tilt = 0,
+    this.bow = 0,
   });
 
   final String kind; // eye / mouth / hand / restore
@@ -110,6 +111,9 @@ class FacePartSpec {
 
   /// ميلان خط العين أو الشفايف بالرسمة (قديش y بيزيد لما x يزيد). للـ 3D بس.
   final double tilt;
+
+  /// قوس خط الشفايف: قديش زوايا التم أوطى من نصه (موجب: التم مقوّس لفوق).
+  final double bow;
 
   bool get isWarp => style == 'warp';
 
@@ -123,6 +127,7 @@ class FacePartSpec {
         'h': h,
         'flipX': flipX,
         'tilt': tilt,
+        'bow': bow,
       };
 }
 
@@ -134,6 +139,8 @@ class ReliefSpec {
     this.neckX = 0.5,
     this.neckY = 0.8,
     this.light = 0.35,
+    this.glint = 0,
+    this.lid = 0,
   });
 
   final String asset;
@@ -147,12 +154,21 @@ class ReliefSpec {
   /// قوة الإضاءة الخفيفة على الوجه وهو طالع (0 = بلا).
   final double light;
 
+  /// الحروف (الدهان الفاتح) حوالين التم بتلمع شوي وهو بيحكي (0 = بلا).
+  final double glint;
+
+  /// للوجه المرسوم من حروف: الجفن بياخد حروفه من تحت العين بهالبُعد (بطول العين).
+  /// 0 = الجفن بينمدّ من فوق العين.
+  final double lid;
+
   Map<String, Object?> toNative() => {
         'asset': asset,
         'depth': depth,
         'neckX': neckX,
         'neckY': neckY,
         'light': light,
+        'glint': glint,
+        'lid': lid,
       };
 }
 
@@ -408,6 +424,7 @@ class AppConfig {
           h: ph,
           style: 'warp',
           tilt: (p['tilt'] as num?)?.toDouble() ?? 0,
+          bow: (p['bow'] as num?)?.toDouble() ?? 0,
         ));
         return;
       }
@@ -445,6 +462,8 @@ class AppConfig {
           neckX: neck[0].toDouble(),
           neckY: neck[1].toDouble(),
           light: (rl['light'] as num?)?.toDouble() ?? 0.35,
+          glint: (rl['glint'] as num?)?.toDouble() ?? 0,
+          lid: (rl['lid'] as num?)?.toDouble() ?? 0,
         );
       }
     }

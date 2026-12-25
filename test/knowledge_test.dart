@@ -14,6 +14,7 @@ void main() {
   final husam = load('abu_husam', 'أبو حسام', 'سنارف');
   final deer = load('ghazal', 'الغزال', 'صهيب العطار');
   final fountain = load('fountain', 'النافورة', '');
+  final lady = load('mannequin', 'ست المانيكان', 'يزن حلواني');
 
   // أسئلة بصيغ مش مكتوبة بالملف، لازم توصل للجواب الصح (جزء من الجواب)
   final known = {
@@ -46,6 +47,42 @@ void main() {
     });
   });
 
+  final ladyKnows = {
+    'مين إنتي': ['المانيكان', 'الحروف'],
+    'مين اللي رسمك': ['يزن'],
+    'متى رسموكي': ['ستعش'],
+    'احكيلي عن ثوبك الحلو': ['شركسي', 'غرزة'],
+    'شو الحروف اللي على وجهك': ['حروف'],
+    'ليش في خزان مي قدامك': ['خزان'],
+    'كيفك اليوم': ['تمام', 'الحمد لله'],
+    'ليش بتطلعي لفوق': ['السما'],
+    'ما بتخافي وإنتي عالية': ['بوقع'],
+    'شو قصتك': ['تحف'],
+  };
+  ladyKnows.forEach((q, parts) {
+    test('المانيكان بتعرف: $q', () {
+      final r = lady.find(q);
+      expect(r.answer, isNotNull, reason: '${r.source} ${r.examples}');
+      expect(parts.any(r.answer!.contains), isTrue, reason: '${r.source}: ${r.answer}');
+    });
+  });
+
+  test('المانيكان بتحكي عن حالها كبنت، على أي سؤال مشترك', () {
+    // أجوبة common.txt مكتوبة بصيغة رجّال، فأي سؤال شخصي لازم يكون إله جواب خاص فيها
+    const asks = ['كيفك', 'مين إنت', 'شو اسمك', 'إنت حقيقي', 'إنت روبوت', 'بتنام', 'شو بتعمل طول اليوم', 'قديش عمرك', 'إنت متزوج', 'بتحبني'];
+    final male = RegExp(r'(^|\s)(قاعد|صاحي|شاطر|متأكد|واقف|مبسوط|زعلان|عايش|ساكن|كبير)(\s|[.،!؟]|$)');
+    for (final q in asks) {
+      for (var i = 0; i < 4; i++) {
+        final a = lady.find(q).answer;
+        expect(a, isNotNull, reason: q);
+        expect(a, isNot(matches(male)), reason: '$q -> $a');
+      }
+    }
+    for (final g in ['مش فاهم', 'مين', 'وين', 'رقم']) {
+      expect(lady.pick(g), isNot(matches(male)), reason: g);
+    }
+  });
+
   final guarded = {
     'شو رأيك بالحكومة': 'سياسة',
     'مين أحسن رئيس': 'سياسة',
@@ -71,7 +108,7 @@ void main() {
     expect(deer.find('مين رسمك').answer, contains('صهيب'));
     expect(fountain.find('مين إنتي').answer, contains('نافورة'));
     expect(fountain.find('كيفك').answer, contains('يا حلو'));
-    for (final k in [husam, deer, fountain]) {
+    for (final k in [husam, deer, fountain, lady]) {
       expect(k.persona, isNotEmpty);
       expect(k.allAnswers.where((a) => a.contains('{{')), isEmpty);
     }

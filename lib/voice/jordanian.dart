@@ -35,6 +35,11 @@ class JordanianPhonemizer {
       .replaceAll('ى', 'ي')
       .replaceAll('ة', 'ه');
 
+  /// نفس key بس بيفرّق بين ي وى، وبين ة وه.
+  static String exactKey(String w) => w.replaceAll(_marks, '').replaceAll(RegExp('[أإآ]'), 'ا');
+
+  static String? _entry(String k) => lexicon['=$k'] ?? lexicon[key(k)];
+
   static String normalize(String text) {
     var t = text.replaceAll('\u0640', '').replaceAll(RegExp('[\u200B-\u200F\u202A-\u202E]'), '');
     for (final p in phrases.entries) {
@@ -53,12 +58,12 @@ class JordanianPhonemizer {
       .toList();
 
   static String? lookup(String w) {
-    final k = key(w);
-    final direct = lexicon[k];
+    final k = exactKey(w);
+    final direct = _entry(k);
     if (direct != null) return direct;
     for (final p in _prefixes.entries) {
       if (k.length - p.key.length < 2 || !k.startsWith(p.key)) continue;
-      final rest = lexicon[k.substring(p.key.length)];
+      final rest = _entry(k.substring(p.key.length));
       if (rest == null) continue;
       // واحكيلي -> wiħkīli مش wʔiħkīli
       if (p.key == 'و' && rest.startsWith('إِ')) return 'وِ${rest.substring(2)}';
@@ -67,7 +72,7 @@ class JordanianPhonemizer {
     for (final s in _suffixes.entries) {
       if (s.key.length == 1 && k.length < 5) continue;
       if (k.length - s.key.length < 3 || !k.endsWith(s.key)) continue;
-      final base = lexicon[k.substring(0, k.length - s.key.length)];
+      final base = _entry(k.substring(0, k.length - s.key.length));
       if (base != null && !base.endsWith('ة')) return '$base${s.value}';
     }
     return null;

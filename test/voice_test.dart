@@ -28,6 +28,14 @@ void main() {
     expect(say('بيت'), contains('eː'));
     expect(say('الثقافة'), contains('q')); // قاف الفصحى بالكلمات الكبيرة
     expect(say('نافورة دوار باريس'), contains('naːfˈuːrit'));
+    // كلمات نفس المفتاح بس لفظها غير
+    expect(say('سلّم عليّ'), contains('ʕalˈajj'));
+    expect(say('على الحيط'), startsWith('ʕˈala'));
+    expect(say('صار إلي صوت'), contains('ʔˈili'));
+    expect(say('هالحكي حلو'), contains('ħˈaki'));
+    expect(say('أنا رسمة على حيط'), contains('rˈasme'));
+    expect(say('اطلّع على ثوبي'), startsWith('ʔittˈallaʕ'));
+    expect(say('وإنت كيفك؟'), contains('kˈiːfak'));
   });
 
   test('الأرقام والأسماء الأجنبية بتنحكى', () {

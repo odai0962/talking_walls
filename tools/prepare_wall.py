@@ -9,6 +9,12 @@ assets/walls/abu_husam.relief. ملف الـ json فيه (كله نسبة من �
   head        الراس: x, y, rx, ry
   wall        أماكن حيط فاضي: [x0, y0, x1, y1]
   openBottom  الشخص مقصوص من تحت (كتاف)
+وللرسمات الكبيرة اللي عليها شبابيك وأسلاك (مثل mannequin.json)، اختياري:
+  crop        وين الشخص: [x0, y0, x1, y1]. العمق بينحسب من هالقطعة بس
+  plain       تنعيم الصورة قبل العمق (بكسل على صورة 900)، إذا الوجه كله نقشات
+  body        ارتفاع الجسم تحت الراس (0..1)، بدل اللي بيقدّره النموذج
+  flush       خطوط لازم تضل لازقة بالحيط: [{line: [[x, y], ...], r: لأي بُعد}]
+  avoid       أماكن ما بناخد منها لون الحيط (أسلاك، شبابيك): قائمة مضلّعات
 
 الصورة لازم تكون مستوية (مصوّرة من قدّام الحيط بالزبط)، ونفسها صورة المرجع.
 
@@ -29,7 +35,7 @@ assets/walls/abu_husam.relief. ملف الـ json فيه (كله نسبة من �
   i16 fillU[ny*nx], fillV   /65535 = إزاحة كنسبة من الصورة
   u8  head[ny*nx], shadow   /255
   i8  light[ny*nx]          /127
-  u8  mask[mh*mw]           255 = الشخص
+  u8  mask[mh*mw]           255 = الشخص، 128 = الحيط اللي وراه مباشرة (بيتعبّى)، 0 = الحيط زي ما هو
 """
 import argparse
 import json
@@ -54,14 +60,26 @@ def run_depth(model, im, width):
     return cv2.resize(d, (w, h), interpolation=cv2.INTER_CUBIC).astype('f4')
 
 
-def off_wall(d, wall_boxes):
+def wall_boxes(boxes, w, h):
+    bg = np.zeros((h, w), bool)
+    xx, yy = np.arange(w, dtype='f4') / w, np.arange(h, dtype='f4') / h
+    for x0, y0, x1, y1 in boxes:
+        bg[(yy >= y0) & (yy <= y1), :] |= (xx >= x0) & (xx <= x1)
+    return bg
+
+
+def polygons(polys, w, h):
+    m = np.zeros((h, w), 'u1')
+    for p in polys:
+        cv2.fillPoly(m, [np.round(np.float32(p) * [w, h]).astype('i4')], 1)
+    return m
+
+
+def off_wall(d, bg):
     """العمق ناقص مستوى الحيط. المستوى بينحسب من أماكن فيها حيط بس."""
     h, w = d.shape
     yy, xx = np.mgrid[0:h, 0:w].astype('f4')
     xx, yy = xx / w, yy / h
-    bg = np.zeros((h, w), bool)
-    for x0, y0, x1, y1 in wall_boxes:
-        bg |= (xx >= x0) & (xx <= x1) & (yy >= y0) & (yy <= y1)
     a = np.c_[xx[bg], yy[bg], np.ones(bg.sum())]
     keep = np.ones(len(a), bool)
     for _ in range(4):
@@ -71,7 +89,7 @@ def off_wall(d, wall_boxes):
     r = d - (p[0] * xx + p[1] * yy + p[2])
     r = r / np.percentile(r, 99.7)
     print('بقايا الحيط بعد الطرح: %.3f' % float(np.std(r[bg])))
-    return np.clip(r, 0, 1.05).astype('f4'), bg
+    return np.clip(r, 0, 1.05).astype('f4')
 
 
 def person_mask(im, r, bg, sure, maybe):
@@ -118,6 +136,47 @@ def smoothstep(a, b, x):
     return t * t * (3 - 2 * t)
 
 
+def cropped_depth(im, hard, spec, args):
+    """رسمة كبيرة على بناية: العمق من القطعة اللي فيها الشخص بس، والجسم ارتفاعه ثابت."""
+    h, w = im.shape[:2]
+    x0, y0, x1, y1 = (round(a * b) for a, b in zip(spec['crop'], (w, h, w, h)))
+    soft = cv2.GaussianBlur(im, (0, 0), spec['plain'] * max(w, h) / 900) if spec.get('plain') else im
+    d = run_depth(args.depth_model, soft[y0:y1, x0:x1], args.width)
+    big = cv2.resize(hard, (w, h), interpolation=cv2.INTER_NEAREST)
+    busy = cv2.dilate(big | polygons(spec.get('avoid', []), w, h), np.ones((25, 25), 'u1'))
+    r = np.zeros((h, w), 'f4')
+    r[y0:y1, x0:x1] = off_wall(d, busy[y0:y1, x0:x1] == 0)
+    inside = r[(big > 0) & (head_weight(spec, w, h) > 0.9)]
+    r = np.clip(r / np.percentile(inside, 99.5), 0, 1.05)
+    if 'body' in spec:
+        k = cv2.GaussianBlur(head_weight(spec, w, h), (0, 0), 0.03 * w)
+        # الكتاف والصدر مدوّرين: عالي بالنص وبينزل بالراحة عند الأطراف
+        t = np.clip(cv2.distanceTransform(cv2.copyMakeBorder(big, 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 5)[1:-1, 1:-1] / (0.16 * w), 0, 1)
+        r = r * k + spec['body'] * (0.45 + 0.55 * np.sqrt(1 - (1 - t) ** 2)) * (1 - k)
+    return r.astype('f4')
+
+
+def head_weight(spec, w, h):
+    """الراس: بيضاوي حوالين الوجه، وبيخف عند الرقبة."""
+    yy, xx = np.mgrid[0:h, 0:w].astype('f4')
+    hx, hy, rx, ry = spec['head']
+    e = np.sqrt((((xx + 0.5) / w - hx) / rx) ** 2 + (((yy + 0.5) / h - hy) / ry) ** 2)
+    return (1 - smoothstep(0.95, 1.25, e)).astype('f4')
+
+
+def lift_map(spec, w, h):
+    """1 = بيطلع براحته، 0 = لازق بالحيط (جنب أسلاك أو شباك)."""
+    lift = np.ones((h, w), 'f4')
+    if not spec.get('flush'):
+        return lift
+    for f in spec['flush']:
+        m = np.ones((h, w), 'u1')
+        line = np.clip(np.round(np.float32(f['line']) * [w, h]), 0, [w - 1, h - 1]).astype('i4')
+        cv2.polylines(m, [line], False, 0)
+        lift *= smoothstep(0, f['r'] * w, cv2.distanceTransform(m, cv2.DIST_L2, 5))
+    return cv2.GaussianBlur(lift, (0, 0), 3)
+
+
 def build(r, hard, spec, args):
     mh, mw = hard.shape
     aspect = mw / mh
@@ -141,6 +200,8 @@ def build(r, hard, spec, args):
     form = depth
     if spec.get('openBottom'):
         depth = depth * (1 - smoothstep(1 - args.bottom, 1.0, v))
+    lift = lift_map(spec, mw, mh)
+    depth = depth * lift
     # برا الشخص بناخد عمق أقرب نقطة جوّاه، عشان الحد ينقصّ بالقناع مش بمثلثات ممطوطة
     outside = (1 - hard).astype('u1')
     _, lab = cv2.distanceTransformWithLabels(outside, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
@@ -152,8 +213,9 @@ def build(r, hard, spec, args):
     # التعبئة: انعكاس حوالين حد أوسع شوي من الشخص، فما بيضل طرف منه عالحيط
     grow = max(3, round(args.grow * mw))
     big = cv2.dilate(hard, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
-    dt, lab = cv2.distanceTransformWithLabels(big, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
-    free = big == 0
+    busy = big | polygons(spec.get('avoid', []), mw, mh)
+    _, lab = cv2.distanceTransformWithLabels(busy, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    free = busy == 0
     px = np.zeros(lab.max() + 1, 'f4')
     py = np.zeros(lab.max() + 1, 'f4')
     px[lab[free]], py[lab[free]] = xx[free], yy[free]
@@ -170,19 +232,15 @@ def build(r, hard, spec, args):
         done |= take
     off[~done] = np.stack([nx_, ny_], -1)[~done] * 1.02
     ww = cv2.GaussianBlur(big.astype('f4'), (0, 0), 5)[..., None]
-    off = cv2.GaussianBlur(off * big[..., None], (0, 0), 5) / np.maximum(ww, 1e-3) * smoothstep(0, 4, dt)[..., None]
+    off = cv2.GaussianBlur(off * big[..., None], (0, 0), 5) / np.maximum(ww, 1e-3)
 
     # ظل ناعم ورا الشخص، نازل لتحت شوي (الضو من فوق)
-    sh = cv2.GaussianBlur(hard.astype('f4'), (0, 0), 0.022 * mw)
+    sh = cv2.GaussianBlur(hard * lift, (0, 0), 0.022 * mw)
     sh = cv2.warpAffine(sh, np.float32([[1, 0, 0.006 * mw], [0, 1, 0.012 * mw]]), (mw, mh), borderMode=cv2.BORDER_REPLICATE)
     fade = smoothstep(0, 0.05, np.minimum(np.minimum(u, 1 - u), np.minimum(v, 1 - v)))
     shadow = np.clip(sh * 1.25, 0, 1) * fade
 
-    # الراس: بيضاوي حوالين الوجه، وبيخف عند الرقبة
-    hx, hy, rx, ry = spec['head']
-    e = np.sqrt(((u - hx) / rx) ** 2 + ((v - hy) / ry) ** 2)
-    head = (1 - smoothstep(0.95, 1.25, e)).astype('f4')
-    head = cv2.GaussianBlur(head, (0, 0), 6)
+    head = cv2.GaussianBlur(head_weight(spec, mw, mh), (0, 0), 6)
 
     # إضاءة خفيفة من شكل السطح (من فوق وعالشمال)، بالنسبة للحيط المستوي
     w_in = np.maximum(cv2.GaussianBlur(hard.astype('f4'), (0, 0), 5), 1e-2)
@@ -191,7 +249,7 @@ def build(r, hard, spec, args):
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
     sun = np.float32([-0.35, -0.55, 0.76])
     sun /= np.linalg.norm(sun)
-    light = np.clip((n @ sun - sun[2]) * 1.6, -1, 1) * cv2.GaussianBlur(hard.astype('f4'), (0, 0), 3)
+    light = np.clip((n @ sun - sun[2]) * 1.6, -1, 1) * cv2.GaussianBlur(hard.astype('f4'), (0, 0), 3) * lift
 
     gx = args.grid
     gy = round((gx - 1) / aspect) + 1
@@ -202,7 +260,7 @@ def build(r, hard, spec, args):
     def grid(a):
         return cv2.remap(a.astype('f4'), mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
-    soft = np.clip(cv2.GaussianBlur(hard.astype('f4'), (0, 0), args.feather), 0, 1)
+    soft = 0.5 * sum(np.clip(cv2.GaussianBlur(a.astype('f4'), (0, 0), args.feather), 0, 1) for a in (hard, big))
     return {
         'nx': gx, 'ny': gy, 'mw': mw, 'mh': mh,
         'depth': grid(depth), 'fillU': grid(off[..., 0]) / mw, 'fillV': grid(off[..., 1]) / mh,
@@ -227,9 +285,11 @@ def debug_sheet(path, im, d):
     depth, off, shadow, light, head = d['debug']
     mh, mw = depth.shape
     s = cv2.resize(im, (mw, mh), interpolation=cv2.INTER_AREA)
-    m = d['mask'][..., None]
+    m = np.clip(2 * d['mask'] - 1, 0, 1)[..., None]
+    fill = (np.clip(2 * d['mask'], 0, 1) * smoothstep(0.06, 0.22, depth))[..., None]
     yy, xx = np.mgrid[0:mh, 0:mw].astype('f4')
     plate = cv2.remap(s, xx + off[..., 0], yy + off[..., 1], cv2.INTER_LINEAR)
+    plate = (s * (1 - fill) + plate * fill).astype('u1')
     cut = (s * m + np.float32([255, 0, 255]) * (1 - m)).astype('u1')
     gray = lambda a: cv2.cvtColor((np.clip(a, 0, 1) * 255).astype('u1'), cv2.COLOR_GRAY2BGR)
     dep = cv2.applyColorMap((np.clip(depth, 0, 1) * 255).astype('u1'), cv2.COLORMAP_INFERNO)
@@ -263,11 +323,15 @@ def main():
     with open(os.path.join(root, 'tools', 'walls', args.wall + '.json'), encoding='utf-8') as f:
         spec = json.load(f)
     im = cv2.imdecode(np.fromfile(image, np.uint8), cv2.IMREAD_COLOR)
-    r, bg = off_wall(run_depth(args.depth_model, im, args.width), spec['wall'])
-    if 'outline' in spec:
-        hard = outline_mask(spec['outline'], im.shape[1], im.shape[0])
+    h, w = im.shape[:2]
+    hard = outline_mask(spec['outline'], w, h) if 'outline' in spec else None
+    if 'crop' in spec:
+        r = cropped_depth(im, hard, spec, args)
     else:
-        hard = person_mask(im, r, bg, args.sure, args.maybe)
+        bg = wall_boxes(spec['wall'], w, h)
+        r = off_wall(run_depth(args.depth_model, im, args.width), bg)
+        if hard is None:
+            hard = person_mask(im, r, bg, args.sure, args.maybe)
     d = build(r, hard, spec, args)
     out = image[:-4] + '.relief'
     save(out, d)

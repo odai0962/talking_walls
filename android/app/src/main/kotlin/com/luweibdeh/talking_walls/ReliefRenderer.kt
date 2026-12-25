@@ -107,7 +107,7 @@ internal class ReliefRenderer {
     private val rot = FloatArray(9)
     private val eyes = FloatArray(8)
     private val box = FloatArray(4)
-    private val tilt = FloatArray(3)
+    private val tilt = FloatArray(4)
 
     /** لازم بكل مرة بينعمل فيها سياق رسم جديد. */
     fun create(vs: String, fs: String) {
@@ -197,6 +197,7 @@ internal class ReliefRenderer {
             } else if (p.kind == "mouth") {
                 box[0] = p.x; box[1] = p.y; box[2] = p.w; box[3] = p.h
                 tilt[2] = p.tilt
+                tilt[3] = p.bow
             }
         }
         headRotation(a.headPitch * rise, a.headYaw * rise, a.headRoll * rise)
@@ -220,8 +221,9 @@ internal class ReliefRenderer {
         )
         GLES20.glUniform4fv(u("u_Eyes"), 2, eyes, 0)
         GLES20.glUniform4fv(u("u_Mouth"), 1, box, 0)
-        GLES20.glUniform3fv(u("u_Tilt"), 1, tilt, 0)
+        GLES20.glUniform4fv(u("u_Tilt"), 1, tilt, 0)
         GLES20.glUniform4f(u("u_Face"), a.eyeClose * power, a.gazeX * power, a.gazeY * power, a.mouth * power)
+        GLES20.glUniform3f(u("u_Glint"), (spec?.glint ?: 0f) * a.talk * rise, a.glintPhase, spec?.lid ?: 0f)
 
         val stride = ReliefMesh.FLOATS * 4
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, m.vbo)

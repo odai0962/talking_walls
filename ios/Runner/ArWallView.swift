@@ -53,7 +53,12 @@ final class FaceAnimator {
   private(set) var headYaw: Float = 0
   private(set) var headRoll: Float = 0
   private var riseLinear: Float = 0
-  private var talk: Float = 0
+  private var lookDown: Float = 0
+
+  /// قديش بيحكي هلق (0..1، ناعم)، وموجة اللمعة على الحروف حوالين تمه.
+  private(set) var talk: Float = 0
+  var glintPhase: Float { return (7 * time).truncatingRemainder(dividingBy: 2 * Float.pi) }
+
   private var viewer: Float = 0
   private var viewerUp: Float = 0
 
@@ -77,6 +82,7 @@ final class FaceAnimator {
     riseLinear = 0
     rise = 0
     headYaw = 0
+    lookDown = 0
   }
 
   func update(now: TimeInterval, state s: FaceValues, relief: Bool) {
@@ -145,7 +151,11 @@ final class FaceAnimator {
     breath = wave(0.05, 1.5)
 
     let nod: Float = wave(0.020, 5.1) + wave(0.012, 8.3, 1)
-    headPitch = wave(0.012, 0.9) + talk * nod - 0.05 * think
+    // إذا الرسمة عالية والشخص تحت، الراس بينزل شوي لعنده
+    let down: Float = 0.08 * viewerUp
+    lookDown += (down - lookDown) * min(1, dt * 3)
+    let still: Float = wave(0.012, 0.9) - 0.05 * think
+    headPitch = still + talk * nod + lookDown
     let drift: Float = wave(0.014, 0.6, 0.7) + talk * wave(0.014, 2.3)
     let yaw: Float = drift + 0.10 * viewer
     headYaw += (yaw - headYaw) * min(1, dt * 5)

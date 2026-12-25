@@ -1,6 +1,6 @@
 #version 300 es
 // الرسمة بتطلع 3D من الحيط. نفس الملف بيشتغل على أندرويد وعلى أداة المعاينة
-// (tools/relief_preview.py). نسخة آيفون: ios/Runner/ReliefShaders.swift
+// (tools/relief_preview.py). نسخة آيفون: ios/Runner/WallShaders.swift
 //
 // Wall space: x right, y out of the wall, z down the picture (metres).
 layout(location = 0) in vec2 a_Uv;     // place on the picture, 0..1
@@ -14,7 +14,7 @@ uniform mat3 u_HeadRot;
 uniform vec3 u_Neck;
 
 out vec2 v_Uv;
-out vec2 v_Fill;
+out vec3 v_Fill;  // xy: where from, z: how much
 out float v_Shade;
 
 void main() {
@@ -23,10 +23,11 @@ void main() {
   if (u_Move.z > 0.5) {
     p.y = a_Shape.x * u_Size.z * u_Move.x * (1.0 + u_Move.y * (1.0 - a_Shape.y));
     p = mix(p, u_HeadRot * (p - u_Neck) + u_Neck, a_Shape.y);
-    v_Fill = vec2(0.0);
+    v_Fill = vec3(0.0);
     v_Shade = 1.0 + a_Shape.w * u_Move.w * u_Move.x;
   } else {
-    v_Fill = a_Fill;
+    // وين الرسمة لازقة بالحيط (جنب شباك أو أسلاك) ما في إشي بينكشف، فالكاميرا بتضل زي ما هي
+    v_Fill = vec3(a_Fill, smoothstep(0.06, 0.22, a_Shape.x));
     v_Shade = 1.0 - a_Shape.z * 0.42 * u_Move.x;
   }
   gl_Position = u_Mvp * vec4(p, 1.0);

@@ -241,7 +241,7 @@ String? cleanReply(String raw, {int maxSentences = 2}) {
   var t = raw.replaceAll(RegExp(r'<think>.*?(</think>|$)', dotAll: true), ' ');
   t = t.split(RegExp(r'\n\s*\n|\n\s*(?:سؤال|س|المستخدم)\s*:')).firstWhere((p) => p.trim().isNotEmpty, orElse: () => '');
   t = t.replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]|\*[^*]{0,60}\*(?!\*)'), ' ');
-  t = t.replaceFirst(RegExp(r'^\s*(?:جواب|ج|أبو حسام|الغزال|النافورة)\s*:'), '');
+  t = t.replaceFirst(RegExp(r'^\s*(?:جواب|ج|أبو حسام|ست المانيكان|المانيكان|الغزال|النافورة)\s*:'), '');
   t = t.replaceAll(RegExp('["«»“”*#_`~]'), '').replaceAll(RegExp('[^\u0600-\u06FFA-Za-z0-9\\s.,!?:;،؛؟…-]'), ' ');
   t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (RegExp('[\u0621-\u064A]').allMatches(t).length < 4) return null;
