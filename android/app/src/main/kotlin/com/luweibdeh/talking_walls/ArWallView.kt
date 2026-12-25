@@ -80,11 +80,27 @@ internal class FaceAnimator {
     var talk = 0f
         private set
     val glintPhase: Float get() = (7f * time) % 6.2831855f
+
+    /** الهوا بالحطة: موجة بتمشي، ومرة أقوى ومرة أخف. */
+    val windPhase: Float get() = (1.5f * time) % 6.2831855f
+    val gust: Float get() = 0.7f + 0.3f * sin(0.37f * time)
+    private var glancing = false
     private var viewer = 0f
     private var viewerUp = 0f
+    private var aside = 0f
 
-    /** من وين الشخص بيطلّع على الحيط (راديان عن العمودي): يمين، وتحت. */
-    fun look(side: Float, down: Float) {
+    /** مكان الكاميرا بالنسبة لنص الرسمة، بالمتر: يمين، ولبرا. */
+    var eyeX = 0f
+        private set
+    var eyeOut = 100f
+        private set
+
+    /** من وين الشخص بيطلّع على الحيط، بالمتر من نص الرسمة: يمين، ولبرا، وتحت. */
+    fun look(x: Float, out: Float, z: Float) {
+        val side = atan2(x, out)
+        val down = atan2(z, out)
+        eyeX = x
+        eyeOut = out
         viewer = side.coerceIn(-0.7f, 0.7f)
         viewerUp = down.coerceIn(-0.7f, 0.7f)
     }
@@ -100,7 +116,7 @@ internal class FaceAnimator {
         headPitch = 0.012f * sin(0.9f * time) + talk * (0.020f * sin(5.1f * time) + 0.012f * sin(8.3f * time + 1f)) -
             0.05f * think + lookDown
         val yaw = 0.014f * sin(0.6f * time + 0.7f) + talk * 0.014f * sin(2.3f * time) + 0.10f * viewer
-        headYaw += (yaw - headYaw) * min(1f, dt * 5f)
+        headYaw += (yaw + 0.05f * aside - headYaw) * min(1f, dt * 5f)
         headRoll = 0.008f * sin(0.5f * time + 2f) + talk * 0.008f * sin(3.1f * time)
     }
 
@@ -110,7 +126,8 @@ internal class FaceAnimator {
     private fun approach(v: Float, target: Float, step: Float): Float =
         if (v < target) min(target, v + step) else maxOf(target, v - step)
 
-    fun update(nowMs: Long, s: FaceState, relief: Boolean = false) {
+    /** relief: شكل الحيط إذا بيطلع 3D، أو null. */
+    fun update(nowMs: Long, s: FaceState, relief: Relief? = null) {
         val dt = if (last == 0L) 0f else ((nowMs - last) / 1000f).coerceIn(0f, 0.1f)
         last = nowMs
         time += dt
@@ -130,10 +147,18 @@ internal class FaceAnimator {
                 gazeTargetY = (rnd.nextFloat() * 2f - 1f) * 0.3f
             }
             nextGaze = nowMs + 1500 + rnd.nextInt(2500)
+            // وهو ساكت، كل شوي بيطلّع عاللي جنبه (الجمل)
+            glancing = !glancing && relief != null && relief.glance != 0f && talk < 0.1f && think <= 0f && rnd.nextFloat() < 0.5f
         }
+        if (talk > 0.3f || think > 0f) glancing = false
+        aside = if (relief != null && (glancing || s.glance)) relief.glance else 0f
         // بالـ 3D العيون بتلحق الشخص وين ما راح، مع نقلات أصغر
-        val lookX = if (relief) (1.2f * viewer + 0.35f * gazeTargetX).coerceIn(-1f, 1f) else gazeTargetX
-        val lookY = if (relief) (0.6f * viewerUp + 0.35f * gazeTargetY).coerceIn(-1f, 1f) else gazeTargetY
+        val lookX = when {
+            relief == null -> gazeTargetX
+            aside != 0f -> aside
+            else -> (relief.front + 1.2f * viewer + 0.35f * gazeTargetX).coerceIn(-1f, 1f)
+        }
+        val lookY = if (relief != null) (0.6f * viewerUp + 0.35f * gazeTargetY).coerceIn(-1f, 1f) else gazeTargetY
         val tx = lookX * (1f - think) + (-0.5f) * think
         val ty = lookY * (1f - think) + (-0.9f) * think
         gazeX += (tx - gazeX) * min(1f, dt * 8f)
@@ -157,7 +182,7 @@ internal class FaceAnimator {
                 blink = if (t < 0.5f) t * 2f else (1f - t) * 2f
             }
         }
-        if (relief) updateRelief(dt, s.visible && s.face > 0.5f)
+        if (relief != null) updateRelief(dt, s.visible && s.face > 0.5f)
     }
 
     /** لما ينتقل لحيط تاني، بيبلّش من مستوي. */
@@ -448,14 +473,14 @@ class ArWallView(
         val wallId = plugin.face.wallId
         val wall = plugin.walls.firstOrNull { it.id == wallId }
         val img = if (wallId == null) null else fullImages[wallId] ?: lastKnownImages[wallId]
-        val is3d = wall != null && shapeOf(wall) != null
+        val shape = wall?.let { shapeOf(it) }
         if (img == null || wallId != steadyWall) {
             steadyPose = null
             steadyWall = wallId
             animator.resetRelief()
         }
         if (img != null) steady(img, nowMs, frame)
-        animator.update(nowMs, plugin.face, is3d && img != null)
+        animator.update(nowMs, plugin.face, if (img != null) shape else null)
         if (wall == null || img == null) return
         if (animator.vis <= 0.001f && animator.rise <= 0f) return
         drawFace(frame, wall)
@@ -485,7 +510,7 @@ class ArWallView(
         // مكان الكاميرا بالنسبة للحيط: x يمين، y لبرا، z لتحت
         val eye = steadyPose!!.inverse().compose(frame.camera.pose)
         val out = maxOf(eye.ty(), 0.05f)
-        animator.look(atan2(eye.tx(), out), atan2(eye.tz(), out))
+        animator.look(eye.tx(), out, eye.tz())
     }
 
     /** شكل الحيط الـ 3D إذا الموبايل بيقدر يرسمه، وإلا null (بترجع الرسمة المستوية). */

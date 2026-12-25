@@ -108,6 +108,7 @@ internal class ReliefRenderer {
     private val eyes = FloatArray(8)
     private val box = FloatArray(4)
     private val tilt = FloatArray(4)
+    private val iris = FloatArray(8)
 
     /** لازم بكل مرة بينعمل فيها سياق رسم جديد. */
     fun create(vs: String, fs: String) {
@@ -188,16 +189,25 @@ internal class ReliefRenderer {
         eyes.fill(0f)
         box.fill(0f)
         tilt.fill(0f)
+        iris.fill(0f)
+        var covered = 0f
         var e = 0
+        // عمود أو إشي ثابت قدّامها: الجزء اللي وراه بيضل زي ما هو مرسوم
+        var eyesFree = 1f
+        var mouthFree = 1f
         for (p in parts) {
             if (!p.isWarp) continue
+            val free = spec?.inView(p, a.eyeX / extentX + 0.5f, a.eyeOut / extentX) ?: 1f
+            if (p.kind == "eye") eyesFree = minOf(eyesFree, free) else if (p.kind == "mouth") mouthFree = free
             if (p.kind == "eye" && e < 2) {
                 eyes[4 * e] = p.x; eyes[4 * e + 1] = p.y; eyes[4 * e + 2] = p.w; eyes[4 * e + 3] = p.h
+                for (k in p.iris.indices) iris[4 * e + k] = p.iris[k]
                 tilt[e++] = p.tilt
             } else if (p.kind == "mouth") {
                 box[0] = p.x; box[1] = p.y; box[2] = p.w; box[3] = p.h
                 tilt[2] = p.tilt
                 tilt[3] = p.bow
+                covered = if (p.covered) 1f else 0f
             }
         }
         headRotation(a.headPitch * rise, a.headYaw * rise, a.headRoll * rise)
@@ -222,8 +232,12 @@ internal class ReliefRenderer {
         GLES20.glUniform4fv(u("u_Eyes"), 2, eyes, 0)
         GLES20.glUniform4fv(u("u_Mouth"), 1, box, 0)
         GLES20.glUniform4fv(u("u_Tilt"), 1, tilt, 0)
-        GLES20.glUniform4f(u("u_Face"), a.eyeClose * power, a.gazeX * power, a.gazeY * power, a.mouth * power)
-        GLES20.glUniform3f(u("u_Glint"), (spec?.glint ?: 0f) * a.talk * rise, a.glintPhase, spec?.lid ?: 0f)
+        GLES20.glUniform4fv(u("u_Iris"), 2, iris, 0)
+        // العيون بتترك مكانها المرسوم شوي شوي وهي طالعة
+        val look = (if (spec == null) power else rise) * eyesFree
+        GLES20.glUniform4f(u("u_Face"), a.eyeClose * power * eyesFree, a.gazeX * look, a.gazeY * look, a.mouth * power * mouthFree)
+        GLES20.glUniform4f(u("u_Glint"), (spec?.glint ?: 0f) * a.talk * rise, a.glintPhase, spec?.lid ?: 0f, covered)
+        GLES20.glUniform2f(u("u_Wind"), (spec?.wind ?: 0f) * extentX * a.gust, a.windPhase)
 
         val stride = ReliefMesh.FLOATS * 4
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, m.vbo)

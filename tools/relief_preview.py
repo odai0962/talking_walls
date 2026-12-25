@@ -148,8 +148,18 @@ class Relief:
             p['u_Mouth'] = box(face['mouth'])
             p['u_Tilt'] = (*(q.get('tilt', 0) for q in eyes + [face['mouth']]), face['mouth'].get('bow', 0))
             amount, phase = s.get('glint', (0, 0))
-            p['u_Glint'] = (r.get('glint', 0) * amount * rise, phase, r.get('lid', 0))
-            p['u_Face'] = (s.get('blink', 0), *s.get('gaze', (0, 0)), s.get('mouth', 0))
+            p['u_Glint'] = (r.get('glint', 0) * amount * rise, phase, r.get('lid', 0), 1 if face['mouth'].get('covered') else 0)
+            p['u_Iris'].write(np.float32([box(e['iris']) if 'iris' in e else (0, 0, 0, 0) for e in eyes]).tobytes())
+            # العيون بتترك مكانها المرسوم شوي شوي وهي طالعة
+            gx, gy = s.get('gaze', (0, 0))
+            # عمود قدّامها: الجزء اللي وراه بيضل زي ما هو مرسوم. eye: مكان الكاميرا (x، لبرا) كنسبة من العرض
+            eye = s.get('eye', (0.5, None))
+            free = min(in_view(r.get('post'), e, *eye) for e in eyes)
+            k = (rise if self.wall.get('relief') else 1) * free
+            p['u_Face'] = (s.get('blink', 0) * free, gx * k, gy * k,
+                           s.get('mouth', 0) * in_view(r.get('post'), face['mouth'], *eye))
+            t = s.get('time', 0)
+            p['u_Wind'] = (r.get('wind', 0) * size3[0] * (0.7 + 0.3 * math.sin(0.37 * t)), 1.5 * t % (2 * math.pi))
             for layer in layers:
                 move = (rise, s.get('breath', 0), layer, r.get('light', 0.35))
                 p['u_Move'], p['u_MoveF'] = move, move
@@ -161,6 +171,17 @@ class Relief:
         ctx.copy_framebuffer(self.out, self.fbo)
         a = np.frombuffer(self.out.read(components=3, alignment=1), 'u1').reshape(self.h, self.w, 3)
         return a[::-1]
+
+
+def in_view(post, part, eye_x, eye_out):
+    """عمود واقف قدّام الرسمة: قديش هالجزء مكشوف (1 = كله، 0 = العمود قدّامه). نفس inView بالتطبيق.
+    eye_x: مكان الكاميرا على عرض الرسمة (0..1). eye_out: بُعدها عن الحيط، نسبة من العرض."""
+    if not post or eye_out is None or eye_out <= post['out']:
+        return 1.0
+    s = post['out'] / eye_out
+    gap = abs(part['x'] + (eye_x - part['x']) * s - post['x']) - post['r'] - 0.5 * part['w'] * (1 - s)
+    t = max(0.0, min(1.0, (gap - 0.01) / 0.03))
+    return t * t * (3 - 2 * t)
 
 
 def look_at(size, eye, target, fov_y, near=0.05, far=100):
@@ -179,16 +200,17 @@ def look_at(size, eye, target, fov_y, near=0.05, far=100):
     return proj @ view
 
 
-def motion(t, talk, viewer=0.0, rise=1.0, below=0.0):
-    """نفس حركة FaceAnimator بالتطبيق: نفَس، هزّة راس خفيفة، ورمشة."""
+def motion(t, talk, viewer=0.0, rise=1.0, below=0.0, front=0.0, aside=0.0):
+    """نفس حركة FaceAnimator بالتطبيق: نفَس، هزّة راس خفيفة، ورمشة.
+    front وaside: وين بيطلّع (relief.front وrelief.glance بـ walls.json)."""
     s = math.sin
     head = (0.012 * s(0.9 * t) + talk * (0.020 * s(5.1 * t) + 0.012 * s(8.3 * t + 1)) + 0.08 * below,
-            0.014 * s(0.6 * t + 0.7) + talk * 0.014 * s(2.3 * t) + 0.10 * viewer,
+            0.014 * s(0.6 * t + 0.7) + talk * 0.014 * s(2.3 * t) + 0.10 * viewer + 0.05 * aside,
             0.008 * s(0.5 * t + 2) + talk * 0.008 * s(3.1 * t))
     b = (t % 3.4) / 0.17
-    return {'rise': rise, 'breath': 0.05 * s(1.5 * t), 'head': head,
+    return {'time': t, 'rise': rise, 'breath': 0.05 * s(1.5 * t), 'head': head,
             'blink': max(0.0, 1 - abs(2 * b - 1)) if b < 1 else 0.0, 
-            'gaze': (max(-1, min(1, 1.2 * viewer)), max(-1, min(1, 0.6 * below))), 'glint': (talk, 7 * t % (2 * math.pi))}
+            'gaze': (aside or max(-1, min(1, front + 1.2 * viewer)), max(-1, min(1, 0.6 * below))), 'glint': (talk, 7 * t % (2 * math.pi))}
 
 
 def fake_speech(t):
@@ -212,6 +234,7 @@ def main():
     size_m = (width, width * img.shape[0] / img.shape[1])
     size = (720, 900)
     r = Relief(wall, size)
+    front, glance = (wall.get('relief', {}).get(k, 0) for k in ('front', 'glance'))
     below = math.radians(args.below)
 
     def shot(t, angle, s):
@@ -224,7 +247,7 @@ def main():
         px = np.float32((c[:, :2] / c[:, 3:] * [0.5, -0.5] + 0.5) * size)
         h = cv2.getPerspectiveTransform(np.float32([[0, 0], [img.shape[1], 0], img.shape[1::-1], [0, img.shape[0]]]), px)
         cam = cv2.warpPerspective(img, h, size, flags=cv2.INTER_AREA, borderValue=(70, 70, 70))
-        return r.draw(cam, mvp, size_m, s)
+        return r.draw(cam, mvp, size_m, {**s, 'eye': (eye[0] / width + 0.5, eye[1] / width)})
 
     if args.out.endswith('.mp4'):
         import av
@@ -239,7 +262,7 @@ def main():
             rise = min(1, max(0, t - 0.5) / 1.5)
             rise = rise * rise * (3 - 2 * rise)
             talk = 1.0 if t > 2 else 0.0
-            s = motion(t, talk, ang, rise, below)
+            s = motion(t, talk, ang, rise, below, front)
             s['mouth'] = fake_speech(t) * talk
             for p in st.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(shot(t, ang, s)), format='bgr24')):
                 c.mux(p)
@@ -249,7 +272,7 @@ def main():
     else:
         cells = []
         for ang, rise, mouth, blink in ((0, 0, 0, 0), (0, 1, 0, 0), (-0.55, 1, 0, 0), (0.55, 1, 0, 0), (0, 1, 1, 0), (0.2, 1, 0.4, 1)):
-            s = motion(1, 0, ang, rise, below)
+            s = motion(1, 0, ang, rise, below, front, glance if ang < -0.5 else 0)
             s.update(mouth=mouth, blink=blink, glint=(mouth, 1.0))
             cells.append(shot(1, ang, s))
         ok, buf = cv2.imencode('.jpg', np.vstack([np.hstack(cells[:3]), np.hstack(cells[3:])]), [1, 90])

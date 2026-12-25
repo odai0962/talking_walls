@@ -46,6 +46,7 @@ class ArBridge {
     required double restore,
     required double mouth,
     required bool thinking,
+    bool glance = false,
   }) =>
       _channel.invokeMethod('setFace', {
         'wall': wall,
@@ -54,6 +55,7 @@ class ArBridge {
         'restore': restore,
         'mouth': mouth,
         'thinking': thinking,
+        'glance': glance,
       });
 }
 

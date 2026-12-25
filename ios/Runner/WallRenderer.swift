@@ -112,6 +112,8 @@ private struct FigureF {
   var tilt: SIMD4<Float>
   var face: SIMD4<Float>
   var glint: SIMD4<Float>
+  var irisA: SIMD4<Float>
+  var irisB: SIMD4<Float>
 }
 
 private struct StickerV {
@@ -330,17 +332,28 @@ final class WallRenderer {
     var eyes = [SIMD4<Float>](repeating: .zero, count: 2)
     var mouth = SIMD4<Float>.zero
     var tilt = SIMD4<Float>.zero
+    var iris = [SIMD4<Float>](repeating: .zero, count: 2)
+    var covered: Float = 0
+    // عمود أو إشي ثابت قدّامها: الجزء اللي وراه بيضل زي ما هو مرسوم
+    var eyesFree: Float = 1
+    var mouthFree: Float = 1
+    let eyeX: Float = a.eyeX / scene.width + 0.5
+    let eyeOut: Float = a.eyeOut / scene.width
     var next = 0
     for p in wall.parts where p.isWarp {
       let box = SIMD4<Float>(Float(p.x), Float(p.y), Float(p.w), Float(p.h))
+      let free: Float = shape?.0.inView(p, eyeX: eyeX, eyeOut: eyeOut) ?? 1
+      if p.kind == "eye" { eyesFree = min(eyesFree, free) } else if p.kind == "mouth" { mouthFree = free }
       if p.kind == "eye", next < 2 {
         eyes[next] = box
         tilt[next] = Float(p.tilt)
+        iris[next] = p.iris
         next += 1
       } else if p.kind == "mouth" {
         mouth = box
         tilt[2] = Float(p.tilt)
         tilt[3] = Float(p.bow)
+        covered = p.covered ? 1 : 0
       }
     }
 
@@ -350,17 +363,22 @@ final class WallRenderer {
     let neckX = Float(shape?.0.neckX ?? 0.5) - 0.5
     let neckY = Float(shape?.0.neckY ?? 0.5) - 0.5
     let neckOut: Float = 0.25 * depth * rise
-    let neck = SIMD4<Float>(neckX * scene.width, neckOut, neckY * scene.height, 0)
+    // الهوا بينبعت بآخر خانة من size وneck (شوف u_Wind بـ make_ios_shaders.py)
+    let wind: Float = (shape?.0.wind ?? 0) * scene.width * a.gust
+    let neck = SIMD4<Float>(neckX * scene.width, neckOut, neckY * scene.height, a.windPhase)
     var v = FigureV(
       mvp: scene.mvp,
       headRot: WallRenderer.headRotation(pitch: a.headPitch * rise, yaw: a.headYaw * rise, roll: a.headRoll * rise),
-      size: size, move: .zero, neck: neck)
-    let face = SIMD4<Float>(a.eyeClose * power, a.gazeX * power, a.gazeY * power, a.mouth * power)
+      size: SIMD4<Float>(size.x, size.y, size.z, wind), move: .zero, neck: neck)
+    // العيون بتترك مكانها المرسوم شوي شوي وهي طالعة
+    let look: Float = (shape == nil ? power : rise) * eyesFree
+    let lids: Float = a.eyeClose * power * eyesFree
+    let face = SIMD4<Float>(lids, a.gazeX * look, a.gazeY * look, a.mouth * power * mouthFree)
     let shine: Float = Float(shape?.0.glint ?? 0) * a.talk * rise
-    let glint = SIMD4<Float>(shine, a.glintPhase, Float(shape?.0.lid ?? 0), 0)
+    let glint = SIMD4<Float>(shine, a.glintPhase, Float(shape?.0.lid ?? 0), covered)
     var f = FigureF(
       mvp: scene.mvp, ndcToUv: ndcToUv, size: size, move: .zero, eyeA: eyes[0], eyeB: eyes[1], mouth: mouth,
-      tilt: tilt, face: face, glint: glint)
+      tilt: tilt, face: face, glint: glint, irisA: iris[0], irisB: iris[1])
 
     encoder.setRenderPipelineState(figurePipeline)
     encoder.setVertexBuffer(mesh.vertices, offset: 0, index: WallRenderer.vertexSlot)

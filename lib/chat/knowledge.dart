@@ -28,6 +28,19 @@ class Knowledge {
         .replaceAll('{{يا}}', vocative)
         .replaceAll('{{name}}', name)
         .replaceAll('{{artist}}', artist.isEmpty ? 'فنان ما بعرف اسمه' : artist);
+    // "س: =كيفك" بملف الحيط: نفس صيغ السؤال المشترك، والجواب من عند الحيط
+    final shared = [
+      for (final l in common.split('\n'))
+        if (l.trim().startsWith('س:')) [for (final q in l.trim().substring(2).split('|')) q.trim()],
+    ];
+    final taken = <String>{};
+    Iterable<String> forms(String q) {
+      if (!q.startsWith('=')) return [q];
+      final same = shared.firstWhere((f) => f.contains(q.substring(1).trim()), orElse: () => const []);
+      taken.addAll(same);
+      return same;
+    }
+
     final entries = <_Entry>[];
     final guards = <String, _Entry>{};
     for (final (source, isOwn) in [(own, true), (common, false)]) {
@@ -35,13 +48,15 @@ class Knowledge {
       for (final raw in source.split('\n')) {
         final line = raw.trim();
         if (line.startsWith('س:')) {
-          cur = _Entry([for (final q in line.substring(2).split('|')) q.trim()], isOwn);
-          entries.add(cur);
+          cur = _Entry([for (final q in line.substring(2).split('|')) ...forms(q.trim())], isOwn);
+          if (isOwn || !taken.contains(cur.questions.first)) entries.add(cur);
         } else if (line.startsWith('@')) {
           final at = line.indexOf(':');
           final words = line.substring(at + 1).split('|').map((w) => w.trim()).where((w) => w.isNotEmpty);
           cur = _Entry(words.toList(), isOwn);
-          guards.putIfAbsent(line.substring(1, at).trim(), () => cur!);
+          final known = guards.putIfAbsent(line.substring(1, at).trim(), () => cur!);
+          // الحيط كتب أجوبته بس: الكلمات الممنوعة نفسها للكل
+          if (known.questions.isEmpty) known.questions.addAll(cur.questions);
         } else if (line.startsWith('ج:')) {
           cur?.answers.add(fill(line.substring(2).trim()));
         } else if (line.isEmpty) {
@@ -241,7 +256,7 @@ String? cleanReply(String raw, {int maxSentences = 2}) {
   var t = raw.replaceAll(RegExp(r'<think>.*?(</think>|$)', dotAll: true), ' ');
   t = t.split(RegExp(r'\n\s*\n|\n\s*(?:سؤال|س|المستخدم)\s*:')).firstWhere((p) => p.trim().isNotEmpty, orElse: () => '');
   t = t.replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]|\*[^*]{0,60}\*(?!\*)'), ' ');
-  t = t.replaceFirst(RegExp(r'^\s*(?:جواب|ج|أبو حسام|ست المانيكان|المانيكان|الغزال|النافورة)\s*:'), '');
+  t = t.replaceFirst(RegExp(r'^\s*(?:جواب|ج|أبو حسام|أبو الشماغ الأحمر|أبو الشماغ|ست المانيكان|المانيكان|الغزال|النافورة)\s*:'), '');
   t = t.replaceAll(RegExp('["«»“”*#_`~]'), '').replaceAll(RegExp('[^\u0600-\u06FFA-Za-z0-9\\s.,!?:;،؛؟…-]'), ' ');
   t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (RegExp('[\u0621-\u064A]').allMatches(t).length < 4) return null;

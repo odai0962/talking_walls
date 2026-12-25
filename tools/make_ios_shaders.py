@@ -26,6 +26,7 @@ FIGURE_V = '''layout(set = 0, binding = 0) uniform FigureV {
 #define u_HeadRot mat3(headRot)
 #define u_Size size.xyz
 #define u_Neck neck.xyz
+#define u_Wind vec2(size.w, neck.w)
 '''
 FIGURE_F = '''layout(set = 0, binding = 0) uniform FigureF {
   mat4 u_MvpF;
@@ -36,11 +37,11 @@ FIGURE_F = '''layout(set = 0, binding = 0) uniform FigureF {
   vec4 u_Mouth;
   vec4 u_Tilt;
   vec4 u_Face;
-  vec4 glint;
+  vec4 u_Glint;
+  vec4 u_Iris[2];
 };
 #define u_NdcToUv mat3(ndcToUv)
 #define u_SizeF sizeF.xyz
-#define u_Glint glint.xyz
 layout(set = 0, binding = 1) uniform sampler2D u_CamY;
 layout(set = 0, binding = 2) uniform sampler2D u_CamC;
 layout(set = 0, binding = 3) uniform sampler2D u_Mask;

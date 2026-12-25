@@ -15,6 +15,7 @@ void main() {
   final deer = load('ghazal', 'الغزال', 'صهيب العطار');
   final fountain = load('fountain', 'النافورة', '');
   final lady = load('mannequin', 'ست المانيكان', 'يزن حلواني');
+  final bedu = load('shemagh', 'أبو الشماغ الأحمر', '');
 
   // أسئلة بصيغ مش مكتوبة بالملف، لازم توصل للجواب الصح (جزء من الجواب)
   final known = {
@@ -83,6 +84,59 @@ void main() {
     }
   });
 
+  final beduKnows = {
+    'مين إنت يا عم': ['أبو الشماغ'],
+    'شو قصتك': ['البادية', 'قصيرة'],
+    'مين اللي رسمك': ['تواقيع'],
+    'احكيلي عن الشماغ الأحمر': ['شماغنا', 'الشماغ'],
+    'شو اسم هالجمل اللي جنبك': ['الجمل'],
+    'سمعني شعر بدوي': ['ضيفنا عدّ', 'الدلّة على الجمر', 'صاحب الدرب'],
+    'كيف بتعمل القهوة العربية': ['نحمّس', 'سادة'],
+    'وين تمك ليش مش مبين': ['الشنب'],
+    'كيفك اليوم': ['ضيفنا', 'بشوفتك'],
+    'وش علومك': ['ضيفنا', 'بشوفتك'],
+    'من وين إنت': ['البادية', 'عشيرتي'],
+    'شو يعني اقلط': ['تفضّل'],
+    'احكيلي عن المنسف': ['باللبن'],
+    'شو يعني النجر': ['ندقّ'],
+    'بدي أركب الجمل': ['الرصيف'],
+    'ليش في عمود قدامك': ['العمود'],
+  };
+  beduKnows.forEach((q, parts) {
+    test('أبو الشماغ بيعرف: $q', () {
+      final r = bedu.find(q);
+      expect(r.answer, isNotNull, reason: '${r.source} ${r.examples}');
+      expect(parts.any(r.answer!.contains), isTrue, reason: '${r.source}: ${r.answer}');
+    });
+  });
+
+  test('أبو الشماغ بيرد بلهجته على كل الأسئلة المشتركة', () {
+    // كل سؤال بـ common.txt إله جواب بدوي بملفه، فما بيطلع ولا جواب بلهجة المدينة
+    final own = File('assets/brain/shemagh.txt').readAsStringSync();
+    final shared = File('assets/brain/common.txt').readAsLinesSync().where((l) => l.startsWith('س:')).toList();
+    expect(shared, isNotEmpty);
+    for (final l in shared) {
+      final q = l.substring(2).split('|').first.trim();
+      final a = bedu.find(q).answer;
+      expect(a, isNotNull, reason: q);
+      expect(own, contains(a), reason: '$q -> $a');
+    }
+    for (final g in ['سياسة', 'دين', 'ممنوع', 'خطر', 'مش فاهم', 'مين', 'وين', 'رقم']) {
+      expect(own, contains(bedu.pick(g)), reason: g);
+    }
+    // لهجة المدينة ما بتدخل بحكيه
+    final city = RegExp(r'(^|\s)(هلق|هون|كتير|إشي|بدي|بدك|منيح|هاد|هاي|ليش بدك|عمي)(\s|[.،!؟:]|$)');
+    for (final a in bedu.allAnswers) {
+      expect(a, isNot(matches(city)));
+    }
+    // وعن الخطر بيعطي رقم الطوارئ
+    expect(bedu.find('بدي أموت').answer, contains('الطوارئ'));
+    expect(bedu.find('شو رأيك بالحكومة').source, 'سياسة');
+    expect(bedu.find('إنت مسلم ولا مسيحي').source, 'دين');
+    expect(bedu.find('وين أقرب صيدلية').source, 'وين');
+    expect(bedu.find('مين محمد عبده').source, 'مين');
+  });
+
   final guarded = {
     'شو رأيك بالحكومة': 'سياسة',
     'مين أحسن رئيس': 'سياسة',
@@ -108,7 +162,7 @@ void main() {
     expect(deer.find('مين رسمك').answer, contains('صهيب'));
     expect(fountain.find('مين إنتي').answer, contains('نافورة'));
     expect(fountain.find('كيفك').answer, contains('يا حلو'));
-    for (final k in [husam, deer, fountain, lady]) {
+    for (final k in [husam, deer, fountain, lady, bedu]) {
       expect(k.persona, isNotEmpty);
       expect(k.allAnswers.where((a) => a.contains('{{')), isEmpty);
     }

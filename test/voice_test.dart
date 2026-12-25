@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talking_walls/audio/envelope.dart';
+import 'package:talking_walls/audio/voice.dart';
 import 'package:talking_walls/voice/jordanian.dart';
 import 'package:talking_walls/voice/local_voice.dart';
 import 'package:talking_walls/voice/tashkeel.dart';
@@ -36,6 +37,75 @@ void main() {
     expect(say('أنا رسمة على حيط'), contains('rˈasme'));
     expect(say('اطلّع على ثوبي'), startsWith('ʔittˈallaʕ'));
     expect(say('وإنت كيفك؟'), contains('kˈiːfak'));
+  });
+
+  test('لفظ بدوي', () {
+    String bedu(String t) => phonemes(t, PhonemeStyle.kareem, bedouin: true).join('|');
+    String city(String t) => phonemes(t, PhonemeStyle.kareem).join('|');
+    expect(bedu('القهوة'), contains('ɡˈahawa')); // قاف = گ، وتاء مربوطة = a
+    expect(bedu('ضيفنا'), startsWith('ðˤ')); // ضاد = ظ
+    expect(bedu('قلبي'), startsWith('ɡ'));
+    expect(bedu('الثقافة'), contains('q')); // قاف الفصحى بتضل
+    expect(bedu('شو يعني اقلط'), contains('ʔˈiɡlat̪'));
+    // حيط ورا حيط: لهجة واحد ما بتعلق بالتاني
+    expect(city('القهوة'), contains('ʔˈahwe'));
+    expect(city('ضيف'), isNot(contains('ðˤ')));
+    // "في" غير "فيّ"
+    expect(city('شو في'), endsWith('fiː.'));
+    expect(bedu('العدل فيّ'), endsWith('fijja.'));
+  });
+
+  test('الگاف البدوية بتنعمل من أصوات كريم نفسه', () async {
+    final model = File('assets/voice/kareem.onnx');
+    if (!model.existsSync()) {
+      markTestSkipped('ملفات الأصوات مش نازلة: dart run tools/get_voices.dart');
+      return;
+    }
+    final bytes = model.readAsBytesSync();
+    expect(bytes.length, LocalVoice.kareemSize);
+    final table = Uint8List.sublistView(bytes, LocalVoice.soundTable, LocalVoice.soundTable + 256 * soundSize);
+    final ids = {
+      for (final l in File('assets/voice/kareem.tokens.txt').readAsLinesSync())
+        if (l.lastIndexOf(' ') > 0) l.substring(0, l.lastIndexOf(' ')): int.parse(l.substring(l.lastIndexOf(' ') + 1)),
+    };
+    // نفس الأرقام اللي سمعناها وقسناها (المكان بالملف صح)
+    final g = voicedK(table, ids)!;
+    expect(g.take(8), [98, 142, 131, 107, 103, 88, 82, 121]);
+    expect(g.fold(0, (a, b) => a + b), closeTo(19838, 20));
+    // وإذا انكتبت مرة تانية بتضل زي ما هي
+    final again = Uint8List.fromList(table)..setRange(ids['ɡ']! * soundSize, (ids['ɡ']! + 1) * soundSize, g);
+    expect(voicedK(again, ids), g);
+    expect(voicedK(table, {'k': 1}), isNull);
+
+    // وبالملف نفسه: بيتغيّر سطر واحد بس
+    final dir = Directory.systemTemp.createTempSync('walls_g_');
+    try {
+      final copy = model.copySync('${dir.path}/kareem.onnx');
+      File('assets/voice/kareem.tokens.txt').copySync('${dir.path}/kareem.tokens.txt');
+      await LocalVoice.teachG(dir);
+      final now = copy.readAsBytesSync();
+      expect(now.length, bytes.length);
+      final row = LocalVoice.soundTable + ids['ɡ']! * soundSize;
+      expect(now.sublist(row, row + soundSize), g);
+      var changed = 0;
+      for (var i = 0; i < now.length; i++) {
+        if (now[i] != bytes[i] && (i < row || i >= row + soundSize)) changed++;
+      }
+      expect(changed, 0);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('بيعرف إيمتى بيذكر الجمل', () {
+    const text = 'يا هلا بالضيف. وهذا الجمل جاري.';
+    const total = Duration(seconds: 6);
+    final at = 6 * text.indexOf('الجمل') / text.length;
+    Duration s(double x) => Duration(milliseconds: (x * 1000).round());
+    expect(mentions(text, 'الجمل', total, s(at)), isTrue);
+    expect(mentions(text, 'الجمل', total, s(at - 1)), isFalse);
+    expect(mentions(text, 'الجمل', total, s(at + 2)), isFalse);
+    expect(mentions('', 'الجمل', total, s(1)), isFalse);
   });
 
   test('الأرقام والأسماء الأجنبية بتنحكى', () {

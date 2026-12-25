@@ -13,11 +13,14 @@ import 'envelope.dart';
 
 /// صوت جاهز للتشغيل مع علو صوته.
 class VoiceClip {
-  VoiceClip.asset(this.assetPath, this.envelope) : filePath = null;
-  VoiceClip.file(this.filePath, this.envelope) : assetPath = null;
+  VoiceClip.asset(this.assetPath, this.envelope, {this.text}) : filePath = null;
+  VoiceClip.file(this.filePath, this.envelope, {this.text}) : assetPath = null;
 
   final String? assetPath;
   final String? filePath;
+
+  /// شو بينحكى فيه (إذا معروف).
+  final String? text;
 
   /// null يعني بنحسبه تقريبي بعد ما نعرف طول الصوت.
   Envelope? envelope;
@@ -101,7 +104,10 @@ class Tts {
           try {
             await local
                 .synthesize(text, path,
-                    engine: voice.engine, pitch: voice.enginePitch, rate: voice.engineRate)
+                    engine: voice.engine,
+                    pitch: voice.enginePitch,
+                    rate: voice.engineRate,
+                    bedouin: voice.bedouin)
                 .timeout(const Duration(seconds: 60));
             lastVoice = voice.engine;
             return path;
@@ -168,19 +174,31 @@ class LineResolver {
         final bytes = (await rootBundle.load(audio)).buffer.asUint8List();
         env = await compute(_envelopeFromWav, bytes);
       }
-      return _assetClips[audio] = VoiceClip.asset(audio, env);
+      return _assetClips[audio] = VoiceClip.asset(audio, env, text: line.text);
     }
     final text = line.text?.trim() ?? '';
     if (text.isEmpty) throw TtsUnavailable('جملة فاضية');
     final path = await tts.synthesize(text, voice, keep: keep);
     if (keep && _fileEnvelopes.containsKey(path)) {
-      return VoiceClip.file(path, _fileEnvelopes[path]);
+      return VoiceClip.file(path, _fileEnvelopes[path], text: text);
     }
     final bytes = await File(path).readAsBytes();
     final env = await compute(_envelopeFromWav, bytes);
     if (keep) _fileEnvelopes[path] = env;
-    return VoiceClip.file(path, env);
+    return VoiceClip.file(path, env, text: text);
   }
+}
+
+/// النص [text] بياخد [total]: بهاي اللحظة [at] وصلنا لـ [word]؟ من قبلها بنص ثانية لبعدها بثانية ونص.
+@visibleForTesting
+bool mentions(String text, String word, Duration total, Duration at) {
+  if (text.isEmpty) return false;
+  final now = at.inMilliseconds / 1000;
+  for (var i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + 1)) {
+    final t = total.inMilliseconds / 1000 * i / text.length;
+    if (now > t - 0.5 && now < t + 1.5) return true;
+  }
+  return false;
 }
 
 /// مشغّل صوت لحيط واحد. بيتذكر وين وقف (FR-005: بيكمل من وين وقف).
@@ -237,6 +255,14 @@ class VoicePlayer {
     final env = _clip?.envelope;
     if (env == null || !isPlaying) return 0;
     return env.at(_player.position);
+  }
+
+  /// عم بيحكي هالكلمة هلق (أو قبلها بشوي)؟ المكان تقريبي: من مكان الكلمة بالنص.
+  bool isSaying(String word) {
+    final c = _clip;
+    final total = c?.envelope?.duration;
+    if (c?.text == null || total == null || !isPlaying) return false;
+    return mentions(c!.text!, word, total, _player.position);
   }
 
   Duration get pausedAt => _lastPosition;

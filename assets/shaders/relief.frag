@@ -14,7 +14,8 @@ uniform vec4 u_Eyes[2];  // x, y, w, h (w = 0: none)
 uniform vec4 u_Mouth;
 uniform vec4 u_Tilt;     // slope of each eye and of the lips on the picture, and how much the lips curve
 uniform vec4 u_Face;     // blink, gaze x, gaze y, mouth opening
-uniform vec3 u_Glint;    // letters around the mouth catch the light: strength, phase. z: lids made of letters
+uniform vec4 u_Glint;    // letters around the mouth catch the light: strength, phase. z: lids made of letters. w: 1 = the mouth is under a moustache
+uniform vec4 u_Iris[2];  // x, y, w, h of the painted iris when it can roll over the white (w = 0: the whole eye bends)
 
 in vec2 v_Uv;
 in vec3 v_Fill;
@@ -24,7 +25,7 @@ out vec4 o_Color;
 // The eyelid unfolds from its crease and slides down over the eye, like a real one:
 // the eye behind it stays where it is, and the painted lash line rides on the lid edge.
 // Returns the source place, how much to smooth it (stretched paint), and its light.
-vec4 eyeSource(vec2 uv, vec4 box, float tilt) {
+vec4 eyeSource(vec2 uv, vec4 box, float tilt, bool rolls) {
   vec4 same = vec4(uv, 0.0, 1.0);
   float a = box.z * 0.5;
   float c = box.w * 0.5;
@@ -43,14 +44,63 @@ vec4 eyeSource(vec2 uv, vec4 box, float tilt) {
     float t = clamp((v - crease) / max(lid - lash - crease, 1e-6), 0.0, 1.0);
     float sv = up < lash ? open - up : mix(crease, open - lash, t);
     float skin = u_Face.x * smoothstep(0.0, 0.25, t) * smoothstep(lash * 0.6, lash * 1.4, up);
-    return vec4(uv.x, uv.y + sv - v, 0.04 * box.z * skin, 1.0 + 0.16 * skin * k * sin(3.14159265 * t));
+    return vec4(uv.x, uv.y + sv - v, 0.04 * box.z * skin * u_Face.x, 1.0 + 0.16 * skin * k * sin(3.14159265 * t));
   }
   float dy = v / c;
   float f = clamp(1.0 - dx * dx - dy * dy, 0.0, 1.0);
   f = f * (2.0 - f);
   // الجفن بيرمي ظل خفيف عالعين وهو نازل
   float shade = 1.0 - 0.3 * u_Face.x * (1.0 - smoothstep(0.0, 0.35 * c, v - lid));
+  if (rolls) return vec4(uv, 0.0, shade);
   return vec4(uv - vec2(u_Face.y * 0.17 * a, u_Face.z * 0.12 * c) * f, 0.0, shade);
+}
+
+float irisMask(vec2 at, vec4 iris) {
+  vec2 d = abs(at - iris.xy) / (0.5 * iris.zw);
+  d *= d;
+  return 1.0 - smoothstep(0.75, 1.25, dot(d, d));
+}
+
+// A big painted iris rolls over the white of the eye, as far as the white goes.
+// xy: how far it moved. z: how much this point shows it. w: how much this point shows
+// the white it left behind.
+vec4 rolled(vec2 uv, vec4 box, vec4 iris) {
+  float left = max(iris.x - 0.5 * iris.z - (box.x - 0.5 * box.z), 0.0);
+  float right = max(box.x + 0.5 * box.z - (iris.x + 0.5 * iris.z), 0.0);
+  vec2 go = vec2(u_Face.y * (u_Face.y < 0.0 ? left : right), u_Face.z * 0.08 * iris.w);
+  float now = irisMask(uv - go, iris);
+  return vec4(go, now, max(irisMask(uv, iris) - now, 0.0));
+}
+
+// The mouth is under a moustache: nothing opens. The moustache lifts, the beard under
+// it goes down, and what shows between them is more beard, in the moustache's shade.
+vec3 moustacheSource(vec2 uv, vec4 box, float tilt, float bow) {
+  float h = box.w;
+  float dx = (uv.x - box.x) / (0.5 * box.z);
+  float line = tilt * (uv.x - box.x) + bow * dx * dx;
+  float v = uv.y - line - box.y;
+  float up = 1.7 * h;
+  float down = max(2.3 * h - line, 0.8 * h);
+  if (abs(dx) >= 2.0 || v < -up || v > down) return vec3(uv, 1.0);
+  // تحت النص بس في فراغ صغير، والشنب نفسه بيرتفع معه من الطرف للطرف
+  float part = max(0.0, 1.0 - dx * dx);
+  float skin = 0.5 * (1.0 + cos(3.14159265 * dx * 0.5));
+  float gap = 1.15 * u_Face.w * h * part * sqrt(part);
+  float e = 0.8 * u_Face.w * h * skin;
+  float d = gap - e;
+  float sv = v;
+  float shade = 1.0;
+  if (v < -e) {
+    sv = -up + (v + up) * up / max(up - e, 1e-6);
+  } else if (v < d) {
+    sv = d - v;
+  } else {
+    float t = clamp((v - d) / max(down - d, 1e-6), 0.0, 1.0);
+    sv = v - d * (1.0 - t) * (1.0 - t);
+  }
+  // ظل الشنب على اللحية اللي تحته: غامق عند حدّه وبيختفي بالراحة
+  if (v >= -e) shade = 1.0 - 0.7 * min(1.0, gap / (0.5 * h)) * (1.0 - smoothstep(0.1, 1.0, (v + e) / max(gap + 0.12 * h, 1e-6)));
+  return vec3(uv.x, uv.y + sv - v, shade);
 }
 
 // Lower lip and chin go down, the upper lip lifts a little.
@@ -98,19 +148,31 @@ vec3 painted(vec2 at) {
   float soft = 0.0;
   float slope = 0.0;
   float grain = 0.0;
+  vec4 iris = vec4(0.0);
+  vec2 white = at;
   for (int i = 0; i < 2; i++) {
     if (u_Eyes[i].z <= 0.0) continue;
-    vec4 e = eyeSource(uv, u_Eyes[i], i == 0 ? u_Tilt.x : u_Tilt.y);
+    vec4 e = eyeSource(uv, u_Eyes[i], i == 0 ? u_Tilt.x : u_Tilt.y, u_Iris[i].z > 0.0);
     uv = e.xy;
+    if (u_Iris[i].z > 0.0 && all(lessThan(abs(uv - u_Eyes[i].xy), 0.7 * u_Eyes[i].zw))) {
+      iris = rolled(uv, u_Eyes[i], u_Iris[i]);
+      // البياض اللي بيبيّن وراه: بياض العين الحقيقي اللي جنبه، معكوس
+      float edge = u_Iris[i].x - 0.5 * u_Iris[i].z;
+      white = vec2(edge - 0.65 * abs(uv.x - edge), uv.y);
+    }
     shade *= e.w;
     if (e.z > 0.0) {
       soft = e.z;
       slope = i == 0 ? u_Tilt.x : u_Tilt.y;
-      lid = e.z / (0.04 * u_Eyes[i].z);
+      lid = e.z / (0.04 * u_Eyes[i].z * max(u_Face.x, 0.001));
       grain = (u_Glint.z > 0.0 ? u_Glint.z : 1.35) * u_Eyes[i].w;
     }
   }
-  if (u_Mouth.z > 0.0) {
+  if (u_Mouth.z > 0.0 && u_Glint.w > 0.5) {
+    vec3 m = moustacheSource(uv, u_Mouth, u_Tilt.z, u_Tilt.w);
+    uv = m.xy;
+    shade *= m.z;
+  } else if (u_Mouth.z > 0.0) {
     vec3 m = mouthSource(uv, u_Mouth, u_Tilt.z, u_Tilt.w);
     uv = m.xy;
     if (m.z > 0.0) {
@@ -124,6 +186,9 @@ vec3 painted(vec2 at) {
     }
   }
   vec3 color = camera(uv);
+  if (iris.z + iris.w > 0.0) {
+    color = color * (1.0 - iris.z - iris.w) + camera(uv - iris.xy) * iris.z + camera(white) * iris.w;
+  }
   if (soft > 0.0) {
     vec2 s = vec2(soft, soft * slope);
     color = (color + camera(uv - 2.0 * s) + camera(uv - s) + camera(uv + s) + camera(uv + 2.0 * s)) * 0.2;
@@ -154,13 +219,13 @@ vec3 painted(vec2 at) {
 
 // A lid or a lip is moving here: its edge is sharp, so it needs finer sampling.
 bool moving(vec2 at) {
-  if (u_Face.x > 0.0) {
+  if (u_Face.x > 0.0 || (u_Iris[0].z > 0.0 && abs(u_Face.y) + abs(u_Face.z) > 0.001)) {
     for (int i = 0; i < 2; i++) {
       if (all(lessThan(abs(at - u_Eyes[i].xy), vec2(0.5, 1.2) * u_Eyes[i].zw))) return true;
     }
   }
   vec2 m = at - u_Mouth.xy - vec2(0.0, u_Tilt.z * (at.x - u_Mouth.x));
-  return u_Face.w > 0.01 && abs(m.x) < 0.5 * u_Mouth.z && abs(m.y) < 1.3 * u_Mouth.w + abs(u_Tilt.w);
+  return u_Face.w > 0.01 && abs(m.x) < 0.5 * u_Mouth.z * (1.0 + u_Glint.w) && abs(m.y) < 1.3 * u_Mouth.w + abs(u_Tilt.w) * (1.0 + u_Glint.w);
 }
 
 void main() {

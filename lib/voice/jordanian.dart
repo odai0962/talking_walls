@@ -11,7 +11,8 @@ class JordanianPhonemizer {
   final Tashkeel _tashkeel;
 
   /// جملة = سلسلة أصوات. الفواصل بتضل جوّا الجملة عشان الصوت ياخد نَفَس.
-  List<String> call(String text, PhonemeStyle style) {
+  List<String> call(String text, PhonemeStyle style, {bool bedouin = false}) {
+    _bedouin = bedouin;
     final out = <String>[];
     for (final s in _sentences(normalize(text))) {
       final p = _sentence(s, style);
@@ -21,10 +22,16 @@ class JordanianPhonemizer {
   }
 
   /// الكلمات اللي مش بالقاموس (لأداة الفحص tools/check_lexicon.dart).
-  static List<String> unknownWords(String text) => [
-        for (final m in _word.allMatches(normalize(text)))
-          if (lookup(m[0]!) == null) m[0]!,
-      ];
+  static List<String> unknownWords(String text, {bool bedouin = false}) {
+    _bedouin = bedouin;
+    return [
+      for (final m in _word.allMatches(normalize(text)))
+        if (lookup(m[0]!) == null) m[0]!,
+    ];
+  }
+
+  /// لهجة البدو: ق مثل الجيم المصرية (گهوة)، ض مثل ظ، ة = a دايماً، وكلمات زيادة (bedouinLexicon).
+  static bool _bedouin = false;
 
   static final _word = RegExp('[\u0621-\u0652]+');
   static final _marks = RegExp('[\u064B-\u0652]');
@@ -35,10 +42,14 @@ class JordanianPhonemizer {
       .replaceAll('ى', 'ي')
       .replaceAll('ة', 'ه');
 
-  /// نفس key بس بيفرّق بين ي وى، وبين ة وه.
-  static String exactKey(String w) => w.replaceAll(_marks, '').replaceAll(RegExp('[أإآ]'), 'ا');
+  static final _doubledY = RegExp('ي[\u064B-\u0650\u0652]*\u0651[\u064B-\u0650\u0652]*\$');
 
-  static String? _entry(String k) => lexicon['=$k'] ?? lexicon[key(k)];
+  /// نفس key بس بيفرّق بين ي وى، وبين ة وه، وبين في وفيّ.
+  static String exactKey(String w) =>
+      w.replaceAll(_marks, '').replaceAll(RegExp('[أإآ]'), 'ا') + (_doubledY.hasMatch(w) ? '\u0651' : '');
+
+  static String? _entry(String k) =>
+      (_bedouin ? bedouinLexicon['=$k'] ?? bedouinLexicon[key(k)] : null) ?? lexicon['=$k'] ?? lexicon[key(k)];
 
   static String normalize(String text) {
     var t = text.replaceAll('\u0640', '').replaceAll(RegExp('[\u200B-\u200F\u202A-\u202E]'), '');
@@ -231,7 +242,7 @@ class JordanianPhonemizer {
   static const _cons = {
     'ء': 'ʔ', 'أ': 'ʔ', 'إ': 'ʔ', 'ؤ': 'ʔ', 'ئ': 'ʔ', 'ب': 'b', 'ت': 't', 'ث': 'θ', 'ج': 'dʒ',
     'ح': 'ħ', 'خ': 'χ', 'د': 'd', 'ذ': 'ð', 'ر': 'r', 'ز': 'z', 'س': 's', 'ش': 'ʃ', 'ص': 'S',
-    'ض': 'D', 'ط': 'T', 'ظ': 'Z', 'ع': 'ʕ', 'غ': 'ɣ', 'ف': 'f', 'ق': 'ʔ', 'ك': 'k', 'ل': 'l',
+    'ض': 'D', 'ط': 'T', 'ظ': 'Z', 'ع': 'ʕ', 'غ': 'ɣ', 'ف': 'f', 'ق': 'ق', 'ك': 'k', 'ل': 'l',
     'م': 'm', 'ن': 'n', 'ه': 'h', 'و': 'w', 'ي': 'j', 'Q': 'q', 'G': 'ɡ', 'W': 'w', 'Y': 'j', 'پ': 'b', 'ڤ': 'f',
   };
   static const _sun = 'تثدذرزسشصضطظلن';
@@ -263,7 +274,7 @@ class JordanianPhonemizer {
         if (construct) {
           out.addAll(['i', 't']);
         } else {
-          out.add(back || prev?.c == 'ا' ? 'a' : 'e');
+          out.add(back || _bedouin || prev?.c == 'ا' ? 'a' : 'e');
         }
         continue;
       }
@@ -344,14 +355,16 @@ class JordanianPhonemizer {
     }
     final b = StringBuffer();
     for (var i = 0; i < ph.length; i++) {
-      final p = ph[i];
+      var p = ph[i];
+      if (p == 'ق') p = _bedouin ? 'ɡ' : 'ʔ';
+      if (p == 'D' && _bedouin) p = 'Z';
       if (_isVowel(p)) {
         if (i == stress) b.write('ˈ');
         final emph = i > 0 && 'SDTZ'.contains(ph[i - 1][0]);
         var q = st.vowels[p] ?? p;
         if (emph && st.emphaticDot && !st.vowels.containsKey(p)) q = '${q[0]}.${q.substring(1)}';
         b.write(q);
-      } else if (i > 0 && ph[i - 1] == p && st.longConsonants) {
+      } else if (i > 0 && ph[i - 1] == ph[i] && st.longConsonants) {
         b.write('ː');
       } else {
         b.write(st.consonants[p] ?? p);

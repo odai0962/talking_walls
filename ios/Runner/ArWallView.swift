@@ -62,6 +62,12 @@ final class FaceAnimator {
   private var viewer: Float = 0
   private var viewerUp: Float = 0
 
+  /// الهوا بالحطة: موجة بتمشي، ومرة أقوى ومرة أخف.
+  var windPhase: Float { return (1.5 * time).truncatingRemainder(dividingBy: 2 * Float.pi) }
+  var gust: Float { return 0.7 + 0.3 * sin(0.37 * time) }
+  private var glancing = false
+  private var aside: Float = 0
+
   /// رمشة + تضييق العيون وهو بيفكّر.
   var eyeClose: Float { return max(blink, 0.22 * think) }
 
@@ -71,8 +77,16 @@ final class FaceAnimator {
 
   private func clamp(_ v: Float, _ low: Float, _ high: Float) -> Float { return min(max(v, low), high) }
 
-  /// من وين الشخص بيطلّع على الحيط (راديان عن العمودي): يمين، وتحت.
-  func look(side: Float, down: Float) {
+  /// مكان الكاميرا بالنسبة لنص الرسمة، بالمتر: يمين، ولبرا.
+  private(set) var eyeX: Float = 0
+  private(set) var eyeOut: Float = 100
+
+  /// من وين الشخص بيطلّع على الحيط، بالمتر من نص الرسمة: يمين، ولبرا، وتحت.
+  func look(x: Float, out: Float, z: Float) {
+    let side: Float = atan2(x, out)
+    let down: Float = atan2(z, out)
+    eyeX = x
+    eyeOut = out
     viewer = clamp(side, -0.7, 0.7)
     viewerUp = clamp(down, -0.7, 0.7)
   }
@@ -85,7 +99,8 @@ final class FaceAnimator {
     lookDown = 0
   }
 
-  func update(now: TimeInterval, state s: FaceValues, relief: Bool) {
+  /// relief: شكل الحيط إذا بيطلع 3D، أو nil.
+  func update(now: TimeInterval, state s: FaceValues, relief: ReliefSpec?) {
     let dt: Float = last == 0 ? 0 : Float(min(max(now - last, 0), 0.1))
     last = now
     time += dt
@@ -105,12 +120,18 @@ final class FaceAnimator {
         gazeTargetY = Float.random(in: -0.3...0.3)
       }
       nextGaze = now + Double.random(in: 1.5...4.0)
+      // وهو ساكت، كل شوي بيطلّع عاللي جنبه (الجمل)
+      let quiet = talk < 0.1 && think <= 0 && (relief?.glance ?? 0) != 0
+      glancing = !glancing && quiet && Float.random(in: 0...1) < 0.5
     }
+    if talk > 0.3 || think > 0 { glancing = false }
+    aside = glancing || s.glance ? (relief?.glance ?? 0) : 0
     // بالـ 3D العيون بتلحق الشخص وين ما راح، مع نقلات أصغر
     var lookX: Float = gazeTargetX
     var lookY: Float = gazeTargetY
-    if relief {
-      lookX = clamp(1.2 * viewer + 0.35 * gazeTargetX, -1, 1)
+    if let relief = relief {
+      let follow: Float = relief.front + 1.2 * viewer + 0.35 * gazeTargetX
+      lookX = aside != 0 ? aside : clamp(follow, -1, 1)
       lookY = clamp(0.6 * viewerUp + 0.35 * gazeTargetY, -1, 1)
     }
     let tx: Float = lookX * (1 - think) - 0.5 * think
@@ -119,7 +140,7 @@ final class FaceAnimator {
     gazeY += (ty - gazeY) * min(1, dt * 8)
 
     updateBlink(now)
-    if relief { updateRelief(dt, awake: s.visible && s.face > 0.5) }
+    if relief != nil { updateRelief(dt, awake: s.visible && s.face > 0.5) }
   }
 
   private func updateBlink(_ now: TimeInterval) {
@@ -157,7 +178,7 @@ final class FaceAnimator {
     let still: Float = wave(0.012, 0.9) - 0.05 * think
     headPitch = still + talk * nod + lookDown
     let drift: Float = wave(0.014, 0.6, 0.7) + talk * wave(0.014, 2.3)
-    let yaw: Float = drift + 0.10 * viewer
+    let yaw: Float = drift + 0.10 * viewer + 0.05 * aside
     headYaw += (yaw - headYaw) * min(1, dt * 5)
     headRoll = wave(0.008, 0.5, 2) + talk * wave(0.008, 3.1)
   }
@@ -343,8 +364,9 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
       steady = nil
       animator.resetRelief()
     }
-    let is3d = steady != nil && (wall?.relief.map { renderer.hasRelief($0.asset) } ?? false)
-    animator.update(now: now, state: state, relief: is3d)
+    var shape: ReliefSpec? = nil
+    if steady != nil, let relief = wall?.relief, renderer.hasRelief(relief.asset) { shape = relief }
+    animator.update(now: now, state: state, relief: shape)
 
     let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
     var scene: WallRenderer.Scene? = nil
@@ -418,7 +440,7 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
     let c = camera.columns.3
     let eye = s.rotation.inverse.act(SIMD3<Float>(c.x, c.y, c.z) - s.position)
     let out = max(eye.y, 0.05)
-    animator.look(side: atan2(eye.x, out), down: atan2(eye.z, out))
+    animator.look(x: eye.x, out: out, z: eye.z)
   }
 
   // MARK: ARSessionObserver

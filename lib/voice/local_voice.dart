@@ -24,8 +24,11 @@ class LocalVoice {
     'nabra': ['nabra.onnx', 'nabra.voices.bin', 'nabra.tokens.txt'],
   };
 
-  /// زيد الرقم إذا تغيّرت ملفات الأصوات أو طريقة اللفظ (عشان الأصوات المحفوظة تنعمل من جديد).
+  /// زيد الرقم إذا تغيّرت ملفات الأصوات نفسها.
   static const version = 1;
+
+  /// زيده إذا تغيّر اللفظ بس (القاموس): الأصوات المحفوظة بتنعمل من جديد بدون ما ننسخ الملفات الكبيرة.
+  static const speech = 2;
 
   Future<SendPort>? _worker;
   int _nextId = 0;
@@ -42,6 +45,7 @@ class LocalVoice {
       for (final f in files) {
         await _unpack(f, dir);
       }
+      if (name == 'kareem') await teachG(dir);
       available.add(name);
     }
     if (available.isEmpty) {
@@ -89,21 +93,21 @@ class LocalVoice {
 
   /// بيكتب ملف WAV. pitch أقل من 1 = صوت أعرض (ختيار)، أكتر من 1 = أنعم.
   Future<void> synthesize(String text, String path,
-      {required String engine, double pitch = 1, double rate = 1}) async {
-    if (_proven.contains(engine)) return _send(text, path, engine, pitch, rate);
+      {required String engine, double pitch = 1, double rate = 1, bool bedouin = false}) async {
+    if (_proven.contains(engine)) return _send(text, path, engine, pitch, rate, bedouin);
     // أول جملة بكل صوت: هون بيتحمّل المحرّك
-    await CrashGuard.run('voice', () => _send(text, path, engine, pitch, rate));
+    await CrashGuard.run('voice', () => _send(text, path, engine, pitch, rate, bedouin));
     _proven.add(engine);
   }
 
-  Future<void> _send(String text, String path, String engine, double pitch, double rate) async {
+  Future<void> _send(String text, String path, String engine, double pitch, double rate, bool bedouin) async {
     final worker = await (_worker ??= _start().catchError((Object e) {
       _worker = null;
       throw e;
     }));
     final id = _nextId++;
     final done = _waiting[id] = Completer<void>();
-    worker.send(_Job(id, text, path, engine, pitch, rate));
+    worker.send(_Job(id, text, path, engine, pitch, rate, bedouin));
     await done.future;
   }
 
@@ -154,9 +158,38 @@ class LocalVoice {
     return sherpa.OfflineTts(sherpa.OfflineTtsConfig(model: model));
   }
 
+  /// بداية جدول الأصوات (256 صوت × 192 رقم) جوّا kareem.onnx، لهاي النسخة من الملف بالزبط.
+  @visibleForTesting
+  static const soundTable = 3466558, kareemSize = 18579711;
+
+  /// صوت كريم متدرّب على الفصحى، والگاف (قهوة البدو) مش فيها، فكانت تطلع زي الهاء.
+  /// بنكتب مكانها گ معمولة من أصواته هو.
+  @visibleForTesting
+  static Future<void> teachG(Directory dir) async {
+    final model = File('${dir.path}/kareem.onnx');
+    if (await model.length() != kareemSize) return;
+    final ids = <String, int>{
+      for (final l in await File('${dir.path}/kareem.tokens.txt').readAsLines())
+        if (l.lastIndexOf(' ') > 0) l.substring(0, l.lastIndexOf(' ')): int.tryParse(l.substring(l.lastIndexOf(' ') + 1)) ?? 0,
+    };
+    final file = await model.open(mode: FileMode.append);
+    try {
+      await file.setPosition(soundTable);
+      final table = await file.read(256 * soundSize);
+      final g = voicedK(table, ids);
+      if (g == null) return;
+      await file.setPosition(soundTable + ids['ɡ']! * soundSize);
+      await file.writeFrom(g);
+      // لو النظام كتبها بآخر الملف بدل مكانها: بنرجّع الملف زي ما كان
+      if (await file.length() != kareemSize) await file.truncate(kareemSize);
+    } finally {
+      await file.close();
+    }
+  }
+
   static void _speak(sherpa.OfflineTts tts, JordanianPhonemizer phonemes, _Job job) {
     final style = job.engine == 'nabra' ? PhonemeStyle.nabra : PhonemeStyle.kareem;
-    final sentences = phonemes(job.text, style);
+    final sentences = phonemes(job.text, style, bedouin: job.bedouin);
     if (sentences.isEmpty) throw StateError('ما في إشي ينحكى');
     final audio = tts.generateWithConfig(
       text: '',
@@ -173,6 +206,21 @@ class LocalVoice {
     part.writeAsBytesSync(wav(samples, audio.sampleRate), flush: true);
     part.renameSync(job.path);
   }
+}
+
+@visibleForTesting
+const soundSize = 192;
+
+/// گ = ك + الفرق بين الأصوات المجهورة والمهموسة (د-ت، غ-خ، ز-س). null إذا صوت ناقص.
+@visibleForTesting
+Uint8List? voicedK(Uint8List table, Map<String, int> ids) {
+  final need = ['ɡ', 'k', 'd', 't', 'ɣ', 'χ', 'z', 's'];
+  if (need.any((c) => !ids.containsKey(c))) return null;
+  int at(String c, int i) => table[ids[c]! * soundSize + i];
+  return Uint8List.fromList([
+    for (var i = 0; i < soundSize; i++)
+      (at('k', i) + 0.4 * (at('d', i) - at('t', i) + at('ɣ', i) - at('χ', i) + at('z', i) - at('s', i))).round().clamp(0, 255),
+  ]);
 }
 
 /// بيغيّر الطبقة: pitch=1.1 بيقصّر الموجة 10%.
@@ -233,8 +281,9 @@ class _Boot {
 }
 
 class _Job {
-  _Job(this.id, this.text, this.path, this.engine, this.pitch, this.rate);
+  _Job(this.id, this.text, this.path, this.engine, this.pitch, this.rate, this.bedouin);
   final int id;
   final String text, path, engine;
   final double pitch, rate;
+  final bool bedouin;
 }

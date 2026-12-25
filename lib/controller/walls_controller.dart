@@ -296,6 +296,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     } else if (activeId != null) {
       mouth = _sessions[activeId]?.player.mouth ?? 0;
     }
+    final word = activeId == null ? null : wall?.relief?.glanceWord;
     ArBridge.setFace(
       wall: activeId,
       visible: activeId != null && faceVisible,
@@ -303,6 +304,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       restore: _restore,
       mouth: mouth,
       thinking: mode == WallMode.thinking,
+      glance: word != null && (_sessions[activeId]?.player.isSaying(word) ?? false),
     ).catchError((Object _) {});
   }
 

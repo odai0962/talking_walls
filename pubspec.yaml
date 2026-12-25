@@ -2,7 +2,7 @@ name: talking_walls
 description: "الحيطان اللي بتحكي - تطبيق جداريات اللويبدة"
 publish_to: 'none'
 
-version: 1.3.0+4
+version: 1.4.0+5
 
 environment:
   sdk: ^3.13.3

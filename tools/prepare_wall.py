@@ -15,6 +15,9 @@ assets/walls/abu_husam.relief. ملف الـ json فيه (كله نسبة من �
   body        ارتفاع الجسم تحت الراس (0..1)، بدل اللي بيقدّره النموذج
   flush       خطوط لازم تضل لازقة بالحيط: [{line: [[x, y], ...], r: لأي بُعد}]
   avoid       أماكن ما بناخد منها لون الحيط (أسلاك، شبابيك): قائمة مضلّعات
+وللرسمات المبسّطة اللي النموذج ما بيفهمها (مثل shemagh.json)، بننحتها بإيدنا بدل النموذج:
+  layers      طبقات فوق بعض: [{poly: [[x, y], ...], h: الارتفاع 0..1, r: قديش طرفها مدوّر}]
+  bumps       نتوءات على خط: [{line: [[x, y], ...], r: العرض, h: [أول الخط, آخره]}] (سالب = حفرة)
 
 الصورة لازم تكون مستوية (مصوّرة من قدّام الحيط بالزبط)، ونفسها صورة المرجع.
 
@@ -154,6 +157,38 @@ def cropped_depth(im, hard, spec, args):
         t = np.clip(cv2.distanceTransform(cv2.copyMakeBorder(big, 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 5)[1:-1, 1:-1] / (0.16 * w), 0, 1)
         r = r * k + spec['body'] * (0.45 + 0.55 * np.sqrt(1 - (1 - t) ** 2)) * (1 - k)
     return r.astype('f4')
+
+
+def sculpted(spec, w, h):
+    """العمق بالنحت: كل طبقة وسادة إلها ارتفاع، وفوقها نتوءات (أنف، حواجب، شنب)."""
+    k = 900 / max(w, h)
+    sw, sh = round(w * k), round(h * k)
+    r = np.zeros((sh, sw), 'f4')
+    for p in spec['layers']:
+        m = np.zeros((sh * 4, sw * 4), 'u1')
+        cv2.fillPoly(m, [np.round(np.float32(p['poly']) * [sw * 4, sh * 4]).astype('i4')], 255)
+        soft = cv2.GaussianBlur(cv2.resize(m, (sw, sh), interpolation=cv2.INTER_AREA).astype('f4') / 255, (0, 0), 2)
+        # الطبقة بتكمّل برا الصورة إذا لازقة بحدها
+        pad = cv2.copyMakeBorder((soft > 0.5).astype('u1'), 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+        t = np.clip(cv2.distanceTransform(pad, cv2.DIST_L2, 5)[1:-1, 1:-1] / (p['r'] * sw), 0, 1)
+        top = p['h'] * (0.55 + 0.45 * np.sqrt(1 - (1 - t) ** 2))
+        r = r * (1 - soft) + cv2.GaussianBlur(top, (0, 0), 2) * soft
+    yy, xx = np.mgrid[0:sh, 0:sw].astype('f4') + 0.5
+    for b in spec.get('bumps', []):
+        pts = np.float32(b['line']) * [sw, sh]
+        seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+        run = np.r_[0, np.cumsum(seg)] / max(seg.sum(), 1e-6)
+        best, along = np.full((sh, sw), 1e9, 'f4'), np.zeros((sh, sw), 'f4')
+        for i in range(len(seg)):
+            d = pts[i + 1] - pts[i]
+            t = np.clip(((xx - pts[i][0]) * d[0] + (yy - pts[i][1]) * d[1]) / max(float(d @ d), 1e-6), 0, 1)
+            e = np.hypot(xx - pts[i][0] - t * d[0], yy - pts[i][1] - t * d[1])
+            near = e < best
+            best = np.where(near, e, best)
+            along = np.where(near, run[i] + t * (run[i + 1] - run[i]), along)
+        amount = b['h'][0] + (b['h'][1] - b['h'][0]) * cv2.GaussianBlur(along, (0, 0), 4)
+        r += amount * np.exp(-0.5 * (best / (b['r'] * sw * 0.55)) ** 2)
+    return cv2.resize(np.clip(r, 0, 1.05), (w, h), interpolation=cv2.INTER_CUBIC).astype('f4')
 
 
 def head_weight(spec, w, h):
@@ -303,7 +338,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('wall', help='اسم الحيط: assets/walls/<الاسم>.jpg و tools/walls/<الاسم>.json')
-    ap.add_argument('--depth-model', required=True, help='ملف Depth-Anything-V2-small بصيغة onnx')
+    ap.add_argument('--depth-model', help='ملف Depth-Anything-V2-small بصيغة onnx (مش لازم مع layers)')
     ap.add_argument('--sure', type=float, default=0.55, help='بلا outline: عمق أكيد شخص')
     ap.add_argument('--maybe', type=float, default=0.25, help='بلا outline: عمق ممكن شخص')
     ap.add_argument('--grid', type=int, default=161)
@@ -325,7 +360,11 @@ def main():
     im = cv2.imdecode(np.fromfile(image, np.uint8), cv2.IMREAD_COLOR)
     h, w = im.shape[:2]
     hard = outline_mask(spec['outline'], w, h) if 'outline' in spec else None
-    if 'crop' in spec:
+    if 'layers' not in spec and not args.depth_model:
+        ap.error('لازم --depth-model لهاي الرسمة')
+    if 'layers' in spec:
+        r = sculpted(spec, w, h)
+    elif 'crop' in spec:
         r = cropped_depth(im, hard, spec, args)
     else:
         bg = wall_boxes(spec['wall'], w, h)

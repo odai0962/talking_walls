@@ -24,12 +24,16 @@ class VoiceSpec {
     this.engine = 'kareem',
     this.enginePitch = 1,
     this.engineRate = 1,
+    this.bedouin = false,
   });
 
   /// الصوت المحلي: kareem (رجّال)، nabra (بنت)، أو phone (صوت الموبايل بس).
   final String engine;
   final double enginePitch;
   final double engineRate;
+
+  /// `"dialect": "bedouin"`: لفظ بدوي (ق = گ).
+  final bool bedouin;
 
   bool get isLocal => engine != 'phone';
 
@@ -48,6 +52,7 @@ class VoiceSpec {
       engine: local['engine'] as String? ?? b.engine,
       enginePitch: (local['pitch'] as num?)?.toDouble() ?? b.enginePitch,
       engineRate: (local['rate'] as num?)?.toDouble() ?? b.engineRate,
+      bedouin: local['dialect'] == null ? b.bedouin : local['dialect'] == 'bedouin',
       language: j['language'] as String? ?? b.language,
       voices: (j['voices'] as List?)?.cast<String>() ?? b.voices,
       pitch: (j['pitch'] as num?)?.toDouble() ?? b.pitch,
@@ -56,7 +61,7 @@ class VoiceSpec {
   }
 
   String get cacheKey => '$language|${voices.join(",")}|$pitch|$rate';
-  String get localKey => 'v${LocalVoice.version}|$engine|$enginePitch|$engineRate';
+  String get localKey => 'v${LocalVoice.version}.${LocalVoice.speech}|$engine|$enginePitch|$engineRate${bedouin ? '|bedouin' : ''}';
 }
 
 /// جملة بيحكيها الحيط: يا ملف صوت مسجّل، يا نص بيتحول لصوت.
@@ -101,6 +106,8 @@ class FacePartSpec {
     this.style = 'sticker',
     this.tilt = 0,
     this.bow = 0,
+    this.iris = const [],
+    this.covered = false,
   });
 
   final String kind; // eye / mouth / hand / restore
@@ -115,6 +122,12 @@ class FacePartSpec {
   /// قوس خط الشفايف: قديش زوايا التم أوطى من نصه (موجب: التم مقوّس لفوق).
   final double bow;
 
+  /// بؤبؤ كبير مرسوم (x, y, w, h): بيتحرك لحاله فوق بياض العين. فاضي = العين كلها بتنمدّ شوي.
+  final List<double> iris;
+
+  /// التم مغطّى بالشنب واللحية: ما بينفتح، الشنب بيرتفع واللحية بتنزل.
+  final bool covered;
+
   bool get isWarp => style == 'warp';
 
   Map<String, Object?> toNative() => {
@@ -128,6 +141,8 @@ class FacePartSpec {
         'flipX': flipX,
         'tilt': tilt,
         'bow': bow,
+        if (iris.isNotEmpty) 'iris': iris,
+        if (covered) 'covered': true,
       };
 }
 
@@ -141,6 +156,11 @@ class ReliefSpec {
     this.light = 0.35,
     this.glint = 0,
     this.lid = 0,
+    this.wind = 0,
+    this.front = 0,
+    this.glance = 0,
+    this.glanceWord,
+    this.post = const [],
   });
 
   final String asset;
@@ -161,6 +181,22 @@ class ReliefSpec {
   /// 0 = الجفن بينمدّ من فوق العين.
   final double lid;
 
+  /// الهوا بالقماش (اللي برا الوجه): قديش بيتحرك، كنسبة من عرض الرسمة (0 = بلا).
+  final double wind;
+
+  /// وين لازم يطلّع (-1..1) عشان عيونه تيجي بعيون اللي قدّامه، إذا مرسوم وهو بيطلّع عالجنب.
+  final double front;
+
+  /// إشي جنبه بيطلّع عليه لما يسكت (-1 شمال، 1 يمين، 0 = ما في).
+  final double glance;
+
+  /// وبيطلّع عليه كمان لما يجيب سيرته (مثلاً "الجمل").
+  final String? glanceWord;
+
+  /// عمود واقف قدّام الرسمة: مكانه (x)، وبُعده عن الحيط، ونص عرضه، كلهم كنسبة من عرض الرسمة.
+  /// لما يصير بين الكاميرا والعين (أو التم)، بترجع زي ما هي مرسومة. فاضي = ما في عمود.
+  final List<double> post;
+
   Map<String, Object?> toNative() => {
         'asset': asset,
         'depth': depth,
@@ -169,6 +205,10 @@ class ReliefSpec {
         'light': light,
         'glint': glint,
         'lid': lid,
+        'wind': wind,
+        'front': front,
+        'glance': glance,
+        if (post.isNotEmpty) 'post': post,
       };
 }
 
@@ -425,6 +465,11 @@ class AppConfig {
           style: 'warp',
           tilt: (p['tilt'] as num?)?.toDouble() ?? 0,
           bow: (p['bow'] as num?)?.toDouble() ?? 0,
+          iris: [
+            if (p['iris'] case final Map<String, dynamic> i)
+              for (final k in const ['x', 'y', 'w', 'h']) (i[k] as num).toDouble(),
+          ],
+          covered: p['covered'] as bool? ?? false,
         ));
         return;
       }
@@ -464,6 +509,14 @@ class AppConfig {
           light: (rl['light'] as num?)?.toDouble() ?? 0.35,
           glint: (rl['glint'] as num?)?.toDouble() ?? 0,
           lid: (rl['lid'] as num?)?.toDouble() ?? 0,
+          wind: (rl['wind'] as num?)?.toDouble() ?? 0,
+          front: (rl['front'] as num?)?.toDouble() ?? 0,
+          glance: (rl['glance'] as num?)?.toDouble() ?? 0,
+          glanceWord: rl['glanceWord'] as String?,
+          post: [
+            if (rl['post'] case final Map<String, dynamic> p)
+              for (final k in const ['x', 'out', 'r']) (p[k] as num).toDouble(),
+          ],
         );
       }
     }

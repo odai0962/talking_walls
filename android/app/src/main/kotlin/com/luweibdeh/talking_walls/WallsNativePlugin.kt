@@ -45,6 +45,10 @@ data class FacePart(
     val tilt: Float = 0f,
     /** قوس خط الشفايف: قديش الزوايا أوطى من النص. */
     val bow: Float = 0f,
+    /** بؤبؤ كبير بيتحرك لحاله فوق بياض العين: x, y, w, h (فاضي = العين كلها بتنمدّ). */
+    val iris: List<Float> = emptyList(),
+    /** التم مغطّى بالشنب: ما بينفتح، الشنب بيرتفع واللحية بتنزل. */
+    val covered: Boolean = false,
 ) {
     val isWarp: Boolean get() = style == "warp"
 }
@@ -60,7 +64,28 @@ data class Relief(
     val glint: Float = 0f,
     /** جفن من حروف: قديش تحت العين بناخد جلده (بطول العين). 0 = جفن ممدود عادي. */
     val lid: Float = 0f,
-)
+    /** الهوا بالقماش اللي برا الوجه (نسبة من العرض). */
+    val wind: Float = 0f,
+    /** وين بيطلّع عشان عيونه تيجي بعيون اللي قدّامه (-1..1). */
+    val front: Float = 0f,
+    /** إشي جنبه بيطلّع عليه لما يسكت (-1 شمال، 1 يمين، 0 = ما في). */
+    val glance: Float = 0f,
+    /** عمود واقف قدّام الرسمة: x، بُعده عن الحيط، نص عرضه (نسبة من عرضها). فاضي = ما في. */
+    val post: List<Float> = emptyList(),
+) {
+    /**
+     * قديش الجزء [p] مكشوف للكاميرا (1 = كله، 0 = العمود قدّامه).
+     * eyeX: مكان الكاميرا على عرض الرسمة (0..1)، eyeOut: بُعدها عن الحيط، نسبة من العرض.
+     * نفس الحساب بـ tools/relief_preview.py (in_view) وبالآيفون.
+     */
+    fun inView(p: FacePart, eyeX: Float, eyeOut: Float): Float {
+        if (post.size < 3 || eyeOut <= post[1]) return 1f
+        val s = post[1] / eyeOut
+        val gap = kotlin.math.abs(p.x + (eyeX - p.x) * s - post[0]) - post[2] - 0.5f * p.w * (1f - s)
+        val t = ((gap - 0.01f) / 0.03f).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+}
 
 data class WallSpec(
     val id: String,
@@ -77,6 +102,7 @@ class FaceState {
     @Volatile var restore: Float = 0f
     @Volatile var mouth: Float = 0f
     @Volatile var thinking: Boolean = false
+    @Volatile var glance: Boolean = false
 }
 
 /**
@@ -205,6 +231,7 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 face.restore = (call.argument<Double>("restore") ?: 0.0).toFloat()
                 face.mouth = (call.argument<Double>("mouth") ?: 0.0).toFloat()
                 face.thinking = call.argument<Boolean>("thinking") ?: false
+                face.glance = call.argument<Boolean>("glance") ?: false
                 result.success(null)
             }
             "restartTracking" -> {
@@ -287,6 +314,8 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 style = it["style"] as? String ?: "sticker",
                 tilt = ((it["tilt"] as? Number) ?: 0).toFloat(),
                 bow = ((it["bow"] as? Number) ?: 0).toFloat(),
+                iris = (it["iris"] as? List<*>)?.map { v -> (v as Number).toFloat() }?.takeIf { v -> v.size == 4 } ?: emptyList(),
+                covered = it["covered"] as? Boolean ?: false,
             )
         }
         val relief = (w["relief"] as? Map<*, *>)?.let {
@@ -298,6 +327,10 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 light = (it["light"] as Number).toFloat(),
                 glint = ((it["glint"] as? Number) ?: 0).toFloat(),
                 lid = ((it["lid"] as? Number) ?: 0).toFloat(),
+                wind = ((it["wind"] as? Number) ?: 0).toFloat(),
+                front = ((it["front"] as? Number) ?: 0).toFloat(),
+                glance = ((it["glance"] as? Number) ?: 0).toFloat(),
+                post = (it["post"] as? List<*>)?.map { v -> (v as Number).toFloat() } ?: emptyList(),
             )
         }
         WallSpec(w["id"] as String, images, parts, relief)

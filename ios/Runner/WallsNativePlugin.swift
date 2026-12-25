@@ -25,6 +25,10 @@ struct FacePartSpec {
   var tilt: CGFloat = 0
   /// قوس خط الشفايف: قديش الزوايا أوطى من النص.
   var bow: CGFloat = 0
+  /// بؤبؤ كبير بيتحرك لحاله فوق بياض العين: x, y, w, h (صفر = العين كلها بتنمدّ).
+  var iris: SIMD4<Float> = .zero
+  /// التم مغطّى بالشنب: ما بينفتح، الشنب بيرتفع واللحية بتنزل.
+  var covered: Bool = false
 
   var isWarp: Bool { return style == "warp" }
 }
@@ -40,6 +44,26 @@ struct ReliefSpec {
   let glint: CGFloat
   /// جفن من حروف: قديش تحت العين بناخد جلده (بطول العين). 0 = جفن ممدود عادي.
   let lid: CGFloat
+  /// الهوا بالقماش اللي برا الوجه (نسبة من العرض).
+  let wind: Float
+  /// وين بيطلّع عشان عيونه تيجي بعيون اللي قدّامه (-1..1).
+  let front: Float
+  /// إشي جنبه بيطلّع عليه لما يسكت (-1 شمال، 1 يمين، 0 = ما في).
+  let glance: Float
+  /// عمود واقف قدّام الرسمة: x، بُعده عن الحيط، نص عرضه (نسبة من عرضها). فاضي = ما في.
+  let post: [Float]
+
+  /// قديش الجزء p مكشوف للكاميرا (1 = كله، 0 = العمود قدّامه). نفس inView بأندرويد.
+  func inView(_ p: FacePartSpec, eyeX: Float, eyeOut: Float) -> Float {
+    if post.count < 3 || eyeOut <= post[1] { return 1 }
+    let x = Float(p.x)
+    let half: Float = 0.5 * Float(p.w)
+    let s: Float = post[1] / eyeOut
+    let crossing: Float = x + (eyeX - x) * s
+    let gap: Float = abs(crossing - post[0]) - post[2] - half * (1 - s)
+    let t: Float = min(max((gap - 0.01) / 0.03, 0), 1)
+    return t * t * (3 - 2 * t)
+  }
 }
 
 struct WallSpec {
@@ -57,6 +81,7 @@ struct FaceValues {
   var restore: Float = 0
   var mouth: Float = 0
   var thinking = false
+  var glance = false
 }
 
 final class FaceState {
@@ -182,6 +207,7 @@ final class WallsNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       v.restore = (args["restore"] as? NSNumber)?.floatValue ?? 0
       v.mouth = (args["mouth"] as? NSNumber)?.floatValue ?? 0
       v.thinking = (args["thinking"] as? NSNumber)?.boolValue ?? false
+      v.glance = (args["glance"] as? NSNumber)?.boolValue ?? false
       face.values = v
       result(nil)
     case "restartTracking":
@@ -206,17 +232,22 @@ final class WallsNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       }
       let parts = (w["parts"] as? [[String: Any]] ?? []).compactMap { p -> FacePartSpec? in
         guard let kind = p["kind"] as? String, let asset = p["asset"] as? String else { return nil }
+        let i = (p["iris"] as? [Any] ?? []).map { Float(number($0)) }
         return FacePartSpec(
           kind: kind, asset: asset,
           x: number(p["x"]), y: number(p["y"]), w: number(p["w"]), h: number(p["h"]),
           flipX: (p["flipX"] as? NSNumber)?.boolValue ?? false,
-          style: p["style"] as? String ?? "sticker", tilt: number(p["tilt"]), bow: number(p["bow"]))
+          style: p["style"] as? String ?? "sticker", tilt: number(p["tilt"]), bow: number(p["bow"]),
+          iris: i.count == 4 ? SIMD4<Float>(i[0], i[1], i[2], i[3]) : .zero,
+          covered: (p["covered"] as? NSNumber)?.boolValue ?? false)
       }
       var relief: ReliefSpec? = nil
       if let r = w["relief"] as? [String: Any], let asset = r["asset"] as? String {
         relief = ReliefSpec(
           asset: asset, depth: number(r["depth"]), neckX: number(r["neckX"]), neckY: number(r["neckY"]),
-          light: number(r["light"]), glint: number(r["glint"]), lid: number(r["lid"]))
+          light: number(r["light"]), glint: number(r["glint"]), lid: number(r["lid"]),
+          wind: Float(number(r["wind"])), front: Float(number(r["front"])), glance: Float(number(r["glance"])),
+          post: (r["post"] as? [Any] ?? []).map { Float(number($0)) })
       }
       return WallSpec(id: id, images: images, parts: parts, relief: relief)
     }

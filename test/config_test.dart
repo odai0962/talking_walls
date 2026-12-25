@@ -10,7 +10,7 @@ void main() {
       // ignore: avoid_print
       print('problem: $p');
     }
-    expect(c.walls.map((w) => w.id), ['abu_husam', 'mannequin', 'fountain']);
+    expect(c.walls.map((w) => w.id), ['abu_husam', 'mannequin', 'shemagh', 'fountain']);
 
     final abu = c.wall('abu_husam')!;
     expect(abu.type, WallType.chat);
@@ -45,6 +45,26 @@ void main() {
     expect(abu.relief!.lid, 0);
     expect(lady.voice.engine, 'nabra');
     expect(lady.lines['didntHear']!.text, isNot(contains('عمي')));
+    // أبو الشماغ: تمّه تحت الشنب، عيونه بتتحرك، شماغه بيتموّج، وبيحكي بدوي
+    final bedu = c.wall('shemagh')!;
+    expect(bedu.type, WallType.story);
+    expect(bedu.artist, isEmpty); // ما بنعرف مين الفنان بالزبط، فما بنكتب اسم
+    expect(bedu.story!.text, allOf(contains('الشماغ'), contains('الجمل')));
+    expect(bedu.parts.map((p) => p.kind).toList(), ['eye', 'eye', 'mouth']);
+    expect(bedu.parts.last.covered, isTrue);
+    expect(bedu.parts.take(2).every((p) => p.iris.length == 4 && p.iris[2] > 0), isTrue);
+    expect(bedu.relief!.wind, greaterThan(0));
+    expect(bedu.story!.text, contains(bedu.relief!.glanceWord));
+    // العمود اللي قدّامه: عينه وشنبه بيوقفوا وهو مارق
+    expect(bedu.relief!.post, [0.218, 0.356, 0.024]);
+    expect((bedu.toNative()['relief']! as Map)['post'], bedu.relief!.post);
+    expect(abu.relief!.post, isEmpty);
+    expect(abu.toNative()['relief']! as Map, isNot(contains('post')));
+    expect(bedu.voice.engine, 'kareem');
+    expect(bedu.voice.bedouin, isTrue);
+    expect(bedu.voice.localKey, isNot(abu.voice.localKey));
+    expect(abu.voice.bedouin, isFalse);
+    expect(lady.parts.last.covered, isFalse);
     // الغزال متخبّي بهاي النسخة، وملفاته موجودة
     expect(c.wall('ghazal'), isNull);
     expect(c.problems.where((p) => p.startsWith('ghazal')), isEmpty);
