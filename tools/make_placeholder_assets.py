@@ -137,7 +137,7 @@ def main() -> int:
     make_mouth(FACE / "mouth.png")
     make_hand(FACE / "hand.png")
     make_test_wall(WALLS / "test_ghazal.jpg", 11, "TEST 1: GHAZAL", (230, 200, 150))
-    make_test_wall(WALLS / "test_abu_hassan.jpg", 22, "TEST 2: ABU HASSAN", (150, 190, 220))
+    make_test_wall(WALLS / "test_abu_husam.jpg", 22, "TEST 2: ABU HUSAM", (150, 190, 220))
     make_test_wall(WALLS / "test_fountain.jpg", 33, "TEST 3: FOUNTAIN", (170, 220, 170))
     print("done")
     return 0

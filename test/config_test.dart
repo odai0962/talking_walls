@@ -10,11 +10,11 @@ void main() {
       // ignore: avoid_print
       print('problem: $p');
     }
-    expect(c.walls.map((w) => w.id), ['ghazal', 'abu_hassan', 'fountain']);
+    expect(c.walls.map((w) => w.id), ['abu_husam', 'fountain']);
 
-    final abu = c.wall('abu_hassan')!;
+    final abu = c.wall('abu_husam')!;
     expect(abu.type, WallType.chat);
-    expect(abu.persona, contains('أبو حسن'));
+    expect(abu.persona, contains('أبو حسام'));
     expect(abu.persona, isNot(contains('{{')));
     // الرسمة نفسها بتتحرك: عينين وتم من نوع warp، بدون صور ملزوقة
     expect(abu.parts.map((p) => p.kind).toList(), ['eye', 'eye', 'mouth']);
@@ -26,10 +26,16 @@ void main() {
       // ignore: avoid_print
       print('${p.kind} ${p.asset} x=${p.x} y=${p.y} w=${p.w} h=${p.h.toStringAsFixed(3)} flip=${p.flipX}');
     }
+    // بيطلع 3D من الحيط
+    expect(abu.images.single.asset, 'assets/walls/abu_husam.jpg');
+    expect(abu.relief!.asset, 'assets/walls/abu_husam.relief');
+    expect(abu.relief!.depth, inInclusiveRange(0.05, 0.25));
+    expect(abu.toNative()['relief'], containsPair('asset', 'assets/walls/abu_husam.relief'));
+    expect(abu.parts.last.tilt, isNot(0));
     expect(abu.lines.keys, containsAll(['greeting', 'offline', 'didntHear']));
-    final ghazal = c.wall('ghazal')!;
-    expect(ghazal.parts.every((p) => p.isWarp), isTrue);
-    expect(ghazal.images.single.asset, 'assets/walls/real_ghazal.jpg');
+    // الغزال متخبّي بهاي النسخة، وملفاته موجودة
+    expect(c.wall('ghazal'), isNull);
+    expect(c.problems.where((p) => p.startsWith('ghazal')), isEmpty);
     expect(c.wall('fountain')!.manualTrigger, isTrue);
     expect(c.wall('fountain')!.images, isEmpty);
     expect(c.wall('erased_wall'), isNull);

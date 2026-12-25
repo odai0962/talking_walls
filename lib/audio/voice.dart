@@ -86,7 +86,7 @@ class Tts {
     await CrashGuard.reset('voice');
   }
 
-  /// بيرجّع مسار ملف WAV. keep=true للجمل الثابتة (بتنحفظ)، false لردود أبو حسن.
+  /// بيرجّع مسار ملف WAV. keep=true للجمل الثابتة (بتنحفظ)، false لردود أبو حسام.
   Future<String> synthesize(String text, VoiceSpec voice, {bool keep = true}) {
     final useLocal = voice.isLocal && localProblem == null;
     final key = _hash('$text|${useLocal ? voice.localKey : voice.cacheKey}');

@@ -7,7 +7,8 @@
 | [llamadart](https://pub.dev/packages/llamadart) و [llama.cpp](https://github.com/ggml-org/llama.cpp) | محرّك النموذج | MIT |
 | [Jais 3 0.9B](https://huggingface.co/IFM/Jais-3-0.9B-GGUF) (بينزل من التطبيق) | عقل الحيطان | Apache 2.0 |
 | [Nabra-82M](https://huggingface.co/oddadmix/Nabra-82M-v0.1) (بينزل بـ `tools/get_voices.dart`) | صوت النافورة | Apache 2.0 |
-| kareem من [Piper](https://github.com/rhasspy/piper) (بينزل بـ `tools/get_voices.dart`) | صوت أبو حسن والغزال | **مش واضحة** |
+| [Depth Anything V2 small](https://huggingface.co/onnx-community/depth-anything-v2-small) (على الكمبيوتر بس، مش جوّا التطبيق) | بيقدّر عمق الرسمة بـ `tools/prepare_wall.py` | Apache 2.0 |
+| kareem من [Piper](https://github.com/rhasspy/piper) (بينزل بـ `tools/get_voices.dart`) | صوت أبو حسام والغزال | **مش واضحة** |
 
 **عن صوت kareem:** بطاقته بتقول "الرخصة: شوف الرابط"، والرابط (بيانات التدريب) محذوف. وهو متدرّب فوق صوت إنجليزي اسمه lessac إله رخصته الخاصة. للتجربة والتصوير الداخلي تمام، بس قبل نشر التطبيق أو استخدامه بدعاية، خدوا موافقة أو بدّلوه بـ `nabra` أو بتسجيل حقيقي.
 

@@ -99,6 +99,7 @@ class FacePartSpec {
     required this.h,
     this.flipX = false,
     this.style = 'sticker',
+    this.tilt = 0,
   });
 
   final String kind; // eye / mouth / hand / restore
@@ -106,6 +107,9 @@ class FacePartSpec {
   final double x, y, w, h;
   final bool flipX;
   final String style;
+
+  /// ميلان خط العين أو الشفايف بالرسمة (قديش y بيزيد لما x يزيد). للـ 3D بس.
+  final double tilt;
 
   bool get isWarp => style == 'warp';
 
@@ -118,6 +122,37 @@ class FacePartSpec {
         'w': w,
         'h': h,
         'flipX': flipX,
+        'tilt': tilt,
+      };
+}
+
+/// الرسمة بتطلع 3D من الحيط: ملف العمق (من tools/prepare_wall.py) وقديش بتطلع.
+class ReliefSpec {
+  const ReliefSpec({
+    required this.asset,
+    this.depth = 0.12,
+    this.neckX = 0.5,
+    this.neckY = 0.8,
+    this.light = 0.35,
+  });
+
+  final String asset;
+
+  /// أعلى نقطة (الأنف) قديش بتبعد عن الحيط، كنسبة من عرض الرسمة.
+  final double depth;
+
+  /// مكان الرقبة: الراس بيتحرك حواليها.
+  final double neckX, neckY;
+
+  /// قوة الإضاءة الخفيفة على الوجه وهو طالع (0 = بلا).
+  final double light;
+
+  Map<String, Object?> toNative() => {
+        'asset': asset,
+        'depth': depth,
+        'neckX': neckX,
+        'neckY': neckY,
+        'light': light,
       };
 }
 
@@ -137,6 +172,7 @@ class WallSpec {
     required this.images,
     required this.parts,
     required this.voice,
+    this.relief,
     this.story,
     this.lines = const {},
     this.persona,
@@ -152,6 +188,9 @@ class WallSpec {
   final List<RefImageSpec> images;
   final List<FacePartSpec> parts;
   final VoiceSpec voice;
+
+  /// إذا موجود، الرسمة بتطلع 3D من الحيط بدل ما تتحرك وهي مستوية.
+  final ReliefSpec? relief;
 
   /// قصة الحيط (لحيطان القصة، ولحيط المحادثة لما المايك مرفوض).
   final LineSpec? story;
@@ -181,6 +220,7 @@ class WallSpec {
           for (final i in images) {'asset': i.asset, 'widthMeters': i.widthMeters},
         ],
         'parts': [for (final p in parts) p.toNative()],
+        'relief': relief?.toNative(),
       };
 }
 
@@ -239,10 +279,10 @@ class AppSettings {
   /// OQ-006: قديش بنستنى قبل ما نوقف الصوت لما الرسمة تطلع من الكادر.
   final double lostGraceSeconds;
 
-  /// OQ-008: قديش أبو حسن بيستنى رد Claude قبل ما يعتذر.
+  /// OQ-008: قديش أبو حسام بيستنى رد Claude قبل ما يعتذر.
   final double replyTimeoutSeconds;
 
-  /// كم سؤال وجواب بيتذكر أبو حسن لحد ما الرسمة تضيع.
+  /// كم سؤال وجواب بيتذكر أبو حسام لحد ما الرسمة تضيع.
   final int chatHistoryTurns;
   final String claudeModel;
   final String claudeEffort;
@@ -306,6 +346,8 @@ class AppConfig {
         problems.add('في حيط بدون id');
         continue;
       }
+      // حيط متخبّي (مثلاً مش من الأربعة تبعون هالنسخة): ملفاته بتضل، بس ما بيشتغل
+      if (w['enabled'] == false) continue;
       // BR-001: ما في حيط بيشتغل قبل ما يوافق فنانه
       if (w['approved'] != true) {
         problems.add('$id: متوقف لأنه approved مش true (لازم موافقة الفنان)');
@@ -365,6 +407,7 @@ class AppConfig {
           w: pw,
           h: ph,
           style: 'warp',
+          tilt: (p['tilt'] as num?)?.toDouble() ?? 0,
         ));
         return;
       }
@@ -389,6 +432,22 @@ class AppConfig {
     await addPart('rightEye', 'eye', 'eye.png', flip: true);
     await addPart('mouth', 'mouth', 'mouth.png');
     await addPart('hand', 'hand', 'hand.png');
+
+    ReliefSpec? relief;
+    final rl = w['relief'] as Map<String, dynamic>?;
+    if (rl != null) {
+      final asset = resolveAsset(rl['file'] as String);
+      if (exists(asset, '$id.relief')) {
+        final neck = (rl['neck'] as List?)?.cast<num>() ?? const [0.5, 0.8];
+        relief = ReliefSpec(
+          asset: asset,
+          depth: (rl['depth'] as num?)?.toDouble() ?? 0.12,
+          neckX: neck[0].toDouble(),
+          neckY: neck[1].toDouble(),
+          light: (rl['light'] as num?)?.toDouble() ?? 0.35,
+        );
+      }
+    }
 
     final voice = VoiceSpec.fromJson(w['voice'] as Map<String, dynamic>?, settings.voice);
     final name = w['name'] as String? ?? id;
@@ -435,6 +494,7 @@ class AppConfig {
       type: type,
       images: images,
       parts: parts,
+      relief: relief,
       voice: voice,
       story: story,
       lines: lines,
@@ -459,5 +519,5 @@ class AppConfig {
   }
 }
 
-/// "ghazal.jpg" ← "assets/walls/ghazal.jpg"، والمسار الكامل بيضل مثل ما هو.
+/// "abu_husam.jpg" ← "assets/walls/abu_husam.jpg"، والمسار الكامل بيضل مثل ما هو.
 String resolveAsset(String file) => file.startsWith('assets/') ? file : '$wallsDir$file';

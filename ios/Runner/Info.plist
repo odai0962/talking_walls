@@ -27,9 +27,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>الكاميرا بتلزم عشان التطبيق يعرف الجدارية ويحط فوقها العيون والتم.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>المايك بيلزم عشان تحكي مع أبو حسن. صوتك بيتحول لنص وما بينحفظ.</string>
+	<string>المايك بيلزم عشان تحكي مع أبو حسام. صوتك بيتحول لنص وما بينحفظ.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>بنحوّل صوتك لنص عشان أبو حسن يفهم سؤالك. ما بنحفظ صوتك.</string>
+	<string>بنحوّل صوتك لنص عشان أبو حسام يفهم سؤالك. ما بنحفظ صوتك.</string>
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>
 		<string>arkit</string>

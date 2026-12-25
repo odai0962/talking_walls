@@ -41,11 +41,21 @@ data class FacePart(
     val flipX: Boolean,
     /** sticker: صورة فوق الرسمة. warp: الرسمة نفسها بتتحرك (عين أو تم). */
     val style: String = "sticker",
+    /** ميلان خط العين أو الشفايف بالرسمة (للـ 3D). */
+    val tilt: Float = 0f,
 ) {
     val isWarp: Boolean get() = style == "warp"
 }
 
-data class WallSpec(val id: String, val images: List<RefImage>, val parts: List<FacePart>)
+/** الرسمة بتطلع 3D: ملف العمق، وقديش بتطلع (نسبة من عرضها)، ومكان الرقبة. */
+data class Relief(val asset: String, val depth: Float, val neckX: Float, val neckY: Float, val light: Float)
+
+data class WallSpec(
+    val id: String,
+    val images: List<RefImage>,
+    val parts: List<FacePart>,
+    val relief: Relief? = null,
+)
 
 /** حالة الوجه اللي بتبعتها Flutter كل شوي، والرسّام بيقرأها كل فريم. */
 class FaceState {
@@ -263,9 +273,30 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 h = (it["h"] as Number).toFloat(),
                 flipX = it["flipX"] as? Boolean ?: false,
                 style = it["style"] as? String ?: "sticker",
+                tilt = ((it["tilt"] as? Number) ?: 0).toFloat(),
             )
         }
-        WallSpec(w["id"] as String, images, parts)
+        val relief = (w["relief"] as? Map<*, *>)?.let {
+            Relief(
+                asset = it["asset"] as String,
+                depth = (it["depth"] as Number).toFloat(),
+                neckX = (it["neckX"] as Number).toFloat(),
+                neckY = (it["neckY"] as Number).toFloat(),
+                light = (it["light"] as Number).toFloat(),
+            )
+        }
+        WallSpec(w["id"] as String, images, parts, relief)
+    }
+
+    /** بيقرأ أي ملف من ملفات Flutter (assets). */
+    fun loadAssetBytes(asset: String): ByteArray? {
+        val key = FlutterInjector.instance().flutterLoader().getLookupKeyForAsset(asset)
+        return try {
+            activity.assets.open(key).use { it.readBytes() }
+        } catch (e: Exception) {
+            sendWarning("ما قدرت أفتح الملف $asset: ${e.message}")
+            null
+        }
     }
 
     /** بيقرأ صورة من ملفات Flutter (assets) وبيصغّرها لحد maxDim. */

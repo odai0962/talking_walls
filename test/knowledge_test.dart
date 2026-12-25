@@ -11,15 +11,15 @@ Knowledge load(String id, String name, String artist) => Knowledge.parse(
     );
 
 void main() {
-  final hassan = load('abu_hassan', 'أبو حسن', 'سنارف');
+  final husam = load('abu_husam', 'أبو حسام', 'سنارف');
   final deer = load('ghazal', 'الغزال', 'صهيب العطار');
   final fountain = load('fountain', 'النافورة', '');
 
   // أسئلة بصيغ مش مكتوبة بالملف، لازم توصل للجواب الصح (جزء من الجواب)
   final known = {
-    'شو اسمك يا عمو؟': ['أبو حسن'],
+    'شو اسمك يا عمو؟': ['أبو حسام'],
     'طيب مين اللي رسمك': ['سنارف'],
-    'مين هو الفنان اللي رسمك يا أبو حسن': ['سنارف'],
+    'مين هو الفنان اللي رسمك يا أبو حسام': ['سنارف'],
     'قديش عمرك يا عمي': ['عمري'],
     'بدي أشرب قهوة وين أروح': ['القهاوي'],
     'احكيلي نكته': ['مرة', 'واحد'],
@@ -40,7 +40,7 @@ void main() {
   };
   known.forEach((q, starts) {
     test('بيعرف: $q', () {
-      final r = hassan.find(q);
+      final r = husam.find(q);
       expect(r.answer, isNotNull, reason: '${r.source} ${r.examples}');
       expect(starts.any(r.answer!.contains), isTrue, reason: '${r.source}: ${r.answer}');
     });
@@ -56,12 +56,12 @@ void main() {
     'قديش سعر الدولار': 'رقم',
   };
   guarded.forEach((q, topic) {
-    test('بيمسك: $q', () => expect(hassan.find(q).source, topic));
+    test('بيمسك: $q', () => expect(husam.find(q).source, topic));
   });
 
   test('الأسئلة المفتوحة بتروح للنموذج', () {
     for (final q in ['بتفكر إنه البحر بيزعل', 'شفت فيلم حلو مبارح عن الفضا', 'كيف بقدر أصير أشجع', 'شو بتعمل لو صرت إنسان ليوم واحد']) {
-      final r = hassan.find(q);
+      final r = husam.find(q);
       expect(r.answer, isNull, reason: '$q -> ${r.source} ${r.answer}');
     }
   });
@@ -71,7 +71,7 @@ void main() {
     expect(deer.find('مين رسمك').answer, contains('صهيب'));
     expect(fountain.find('مين إنتي').answer, contains('نافورة'));
     expect(fountain.find('كيفك').answer, contains('يا حلو'));
-    for (final k in [hassan, deer, fountain]) {
+    for (final k in [husam, deer, fountain]) {
       expect(k.persona, isNotEmpty);
       expect(k.allAnswers.where((a) => a.contains('{{')), isEmpty);
     }

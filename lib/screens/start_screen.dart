@@ -170,7 +170,7 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
                 const Spacer(),
                 // ملاحظات للمطوّر بس
                 if (keyMissing)
-                  const _DevNote('مفتاح Claude مش محطوط، أبو حسن ما رح يقدر يرد (شوف README).'),
+                  const _DevNote('مفتاح Claude مش محطوط، أبو حسام ما رح يقدر يرد (شوف README).'),
                 if (c.voiceProblem != null)
                   _DevNote('الصوت: ${c.voiceProblem}\nإذا ما في صوت عربي: الإعدادات ← تحويل النص إلى كلام، ونزّل العربي.'),
                 if (c.config.problems.isNotEmpty)

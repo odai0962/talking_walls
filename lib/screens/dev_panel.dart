@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../controller/walls_controller.dart';
 import '../native/ar_bridge.dart';
 
-/// شاشة المطوّر: حالة الكاميرا والحيطان وأبو حسن وآخر الأحداث.
+/// شاشة المطوّر: حالة الكاميرا والحيطان وأبو حسام وآخر الأحداث.
 /// بتنفتح بثلاث نقرات على الزاوية فوق على اليسار.
 class DevPanel extends StatelessWidget {
   const DevPanel({super.key, required this.controller});

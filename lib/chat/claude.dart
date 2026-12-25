@@ -25,7 +25,7 @@ class ChatException implements Exception {
   String toString() => '$kind: $detail';
 }
 
-/// عقل أبو حسن: طلب واحد لـ Claude Messages API لكل سؤال.
+/// عقل أبو حسام: طلب واحد لـ Claude Messages API لكل سؤال.
 /// Dart ما إله مكتبة رسمية من Anthropic، فبنستخدم HTTP مباشرة.
 class ClaudeClient {
   ClaudeClient({

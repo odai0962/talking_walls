@@ -13,6 +13,7 @@ import com.google.ar.core.AugmentedImageDatabase
 import com.google.ar.core.CameraConfig
 import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
+import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.CameraNotAvailableException
@@ -25,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -60,13 +62,47 @@ internal class FaceAnimator {
     private var gazeTargetY = 0f
     private var nextGaze = 0L
 
+    // للرسمة اللي بتطلع 3D: قديش طالعة (0 = مستوية تماماً)، والنفَس، وحركة الراس بالراديان
+    var rise = 0f
+        private set
+    var breath = 0f
+        private set
+    var headPitch = 0f
+        private set
+    var headYaw = 0f
+        private set
+    var headRoll = 0f
+        private set
+    private var riseLinear = 0f
+    private var talk = 0f
+    private var viewer = 0f
+    private var viewerUp = 0f
+
+    /** من وين الشخص بيطلّع على الحيط (راديان عن العمودي): يمين، وتحت. */
+    fun look(side: Float, down: Float) {
+        viewer = side.coerceIn(-0.7f, 0.7f)
+        viewerUp = down.coerceIn(-0.7f, 0.7f)
+    }
+
+    /** لحيط الـ 3D: بيطلع بثانية ونص، وبيرجع أسرع. وعيونه وراسه بيلحقوا الشخص شوي. */
+    fun updateRelief(dt: Float, awake: Boolean) {
+        riseLinear = approach(riseLinear, if (awake) 1f else 0f, if (awake) dt / 1.5f else dt / 0.7f)
+        rise = riseLinear * riseLinear * (3f - 2f * riseLinear)
+        talk += ((if (mouth > 0.06f) 1f else 0f) - talk) * min(1f, dt * 3f)
+        breath = 0.05f * sin(1.5f * time)
+        headPitch = 0.012f * sin(0.9f * time) + talk * (0.020f * sin(5.1f * time) + 0.012f * sin(8.3f * time + 1f)) - 0.05f * think
+        val yaw = 0.014f * sin(0.6f * time + 0.7f) + talk * 0.014f * sin(2.3f * time) + 0.10f * viewer
+        headYaw += (yaw - headYaw) * min(1f, dt * 5f)
+        headRoll = 0.008f * sin(0.5f * time + 2f) + talk * 0.008f * sin(3.1f * time)
+    }
+
     /** رمشة + تضييق العيون وهو بيفكّر. */
     val eyeClose: Float get() = maxOf(blink, 0.22f * think)
 
     private fun approach(v: Float, target: Float, step: Float): Float =
         if (v < target) min(target, v + step) else maxOf(target, v - step)
 
-    fun update(nowMs: Long, s: FaceState) {
+    fun update(nowMs: Long, s: FaceState, relief: Boolean = false) {
         val dt = if (last == 0L) 0f else ((nowMs - last) / 1000f).coerceIn(0f, 0.1f)
         last = nowMs
         time += dt
@@ -87,8 +123,11 @@ internal class FaceAnimator {
             }
             nextGaze = nowMs + 1500 + rnd.nextInt(2500)
         }
-        val tx = gazeTargetX * (1f - think) + (-0.5f) * think
-        val ty = gazeTargetY * (1f - think) + (-0.9f) * think
+        // بالـ 3D العيون بتلحق الشخص وين ما راح، مع نقلات أصغر
+        val lookX = if (relief) (1.2f * viewer + 0.35f * gazeTargetX).coerceIn(-1f, 1f) else gazeTargetX
+        val lookY = if (relief) (0.6f * viewerUp + 0.35f * gazeTargetY).coerceIn(-1f, 1f) else gazeTargetY
+        val tx = lookX * (1f - think) + (-0.5f) * think
+        val ty = lookY * (1f - think) + (-0.9f) * think
         gazeX += (tx - gazeX) * min(1f, dt * 8f)
         gazeY += (ty - gazeY) * min(1f, dt * 8f)
 
@@ -110,6 +149,14 @@ internal class FaceAnimator {
                 blink = if (t < 0.5f) t * 2f else (1f - t) * 2f
             }
         }
+        if (relief) updateRelief(dt, s.visible && s.face > 0.5f)
+    }
+
+    /** لما ينتقل لحيط تاني، بيبلّش من مستوي. */
+    fun resetRelief() {
+        riseLinear = 0f
+        rise = 0f
+        headYaw = 0f
     }
 }
 
@@ -135,11 +182,12 @@ class ArWallView(
     private var viewH = 1
     private var rotation = Surface.ROTATION_0
     private var cameraTextureSet = false
-    private var warpReady = false
+    private var reliefReady = false
 
     private val background = BackgroundRenderer()
     private val quads = QuadRenderer()
-    private val warp = WarpRenderer()
+    private val relief = ReliefRenderer()
+    private val mapping = CameraMapping()
     private val textures = HashMap<String, Int>()
     private val imageToWall = ConcurrentHashMap<String, String>()
     private val tracked = HashMap<String, Boolean>()
@@ -147,6 +195,13 @@ class ArWallView(
     private val lastKnownImages = HashMap<String, AugmentedImage>()
     private val orderedParts = HashMap<String, List<FacePart>>()
     private val animator = FaceAnimator()
+
+    // مكان الحيط بينعّم مع الوقت: بالـ 3D أي رجفة صغيرة بتبيّن
+    private var steadyWall: String? = null
+    private var steadyPose: Pose? = null
+    private var steadyX = 0f
+    private var steadyZ = 0f
+    private var steadyAt = 0L
 
     private val proj = FloatArray(16)
     private val viewM = FloatArray(16)
@@ -298,13 +353,27 @@ class ArWallView(
         } catch (e: Exception) {
             plugin.sendError("gl", e.toString())
         }
+        reliefReady = false
         try {
-            warp.create()
-            warpReady = true
+            val vs = plugin.loadAssetBytes("assets/shaders/relief.vert")
+            val fs = plugin.loadAssetBytes("assets/shaders/relief.frag")
+            if (vs != null && fs != null) {
+                relief.create(String(vs, Charsets.UTF_8), String(fs, Charsets.UTF_8))
+                reliefReady = true
+            }
         } catch (e: Exception) {
             // إذا الموبايل ما قدر يشغّل التحريك، بنكمّل بدونه (والصوت شغّال)
-            warpReady = false
             plugin.sendWarning("تحريك الرسمة مش شغّال على هاد الموبايل: ${e.message}")
+        }
+        if (reliefReady) {
+            for (wall in plugin.walls) {
+                val shape = wall.relief ?: continue
+                try {
+                    relief.load(shape.asset, plugin::loadAssetBytes)
+                } catch (e: Exception) {
+                    plugin.sendWarning("${shape.asset}: ${e.message}. الرسمة رح تضل مستوية")
+                }
+            }
         }
         for (wall in plugin.walls) for (part in wall.parts) if (!part.isWarp) textureFor(part.asset)
     }
@@ -366,43 +435,76 @@ class ArWallView(
             }
         }
 
-        animator.update(SystemClock.uptimeMillis(), plugin.face)
-        val wallId = plugin.face.wallId ?: return
-        if (animator.vis <= 0.001f) return
-        val img = fullImages[wallId] ?: lastKnownImages[wallId] ?: return
-        val wall = plugin.walls.firstOrNull { it.id == wallId } ?: return
-        drawFace(frame, img, wall)
+        val nowMs = SystemClock.uptimeMillis()
+        val wallId = plugin.face.wallId
+        val wall = plugin.walls.firstOrNull { it.id == wallId }
+        val img = if (wallId == null) null else fullImages[wallId] ?: lastKnownImages[wallId]
+        val is3d = wall != null && shapeOf(wall) != null
+        if (img == null || wallId != steadyWall) {
+            steadyPose = null
+            steadyWall = wallId
+            animator.resetRelief()
+        }
+        if (img != null) steady(img, nowMs, frame)
+        animator.update(nowMs, plugin.face, is3d && img != null)
+        if (wall == null || img == null) return
+        if (animator.vis <= 0.001f && animator.rise <= 0f) return
+        drawFace(frame, wall)
     }
+
+    private fun steady(img: AugmentedImage, nowMs: Long, frame: com.google.ar.core.Frame) {
+        val pose = img.centerPose
+        val old = steadyPose
+        val dt = ((nowMs - steadyAt) / 1000f).coerceIn(0f, 0.1f)
+        steadyAt = nowMs
+        val far = old == null || run {
+            val d = old.inverse().compose(pose)
+            val move = d.tx() * d.tx() + d.ty() * d.ty() + d.tz() * d.tz()
+            // إذا تغيّر كتير مرة وحدة (ARCore صحّح حاله)، بننقل فوراً
+            move > (0.12f * img.extentX) * (0.12f * img.extentX) || kotlin.math.abs(d.qw()) < 0.996f
+        }
+        if (far || old == null) {
+            steadyPose = pose
+            steadyX = img.extentX
+            steadyZ = img.extentZ
+        } else {
+            val t = min(1f, dt * 6f)
+            steadyPose = Pose.makeInterpolated(old, pose, t)
+            steadyX += (img.extentX - steadyX) * t
+            steadyZ += (img.extentZ - steadyZ) * t
+        }
+        // مكان الكاميرا بالنسبة للحيط: x يمين، y لبرا، z لتحت
+        val eye = steadyPose!!.inverse().compose(frame.camera.pose)
+        val out = maxOf(eye.ty(), 0.05f)
+        animator.look(atan2(eye.tx(), out), atan2(eye.tz(), out))
+    }
+
+    /** شكل الحيط الـ 3D إذا الموبايل بيقدر يرسمه، وإلا null (بترجع الرسمة المستوية). */
+    private fun shapeOf(wall: WallSpec): Relief? =
+        wall.relief?.takeIf { reliefReady && relief.has(it.asset) }
 
     private fun partsFor(wall: WallSpec): List<FacePart> = orderedParts.getOrPut(wall.id) {
         val order = mapOf("restore" to 0, "mouth" to 1, "eye" to 2, "hand" to 3)
         wall.parts.filter { !it.isWarp }.sortedBy { order[it.kind] ?: 4 }
     }
 
-    private fun drawFace(frame: com.google.ar.core.Frame, img: AugmentedImage, wall: WallSpec) {
+    private fun drawFace(frame: com.google.ar.core.Frame, wall: WallSpec) {
         frame.camera.getProjectionMatrix(proj, 0, 0.05f, 300f)
         frame.camera.getViewMatrix(viewM, 0)
-        img.centerPose.toMatrix(anchor, 0)
-        val ex = img.extentX
-        val ez = img.extentZ
+        steadyPose?.toMatrix(anchor, 0) ?: return
+        val ex = steadyX
+        val ez = steadyZ
         val a = animator
 
         // أول إشي: الرسمة نفسها بتتحرك (من صورة الكاميرا الحية)
         val warpAlpha = (a.vis * a.face).coerceIn(0f, 1f)
-        if (warpReady && warpAlpha > 0.003f && wall.parts.any { it.isWarp }) {
+        val shape = shapeOf(wall)
+        val moving = if (shape != null) a.rise > 0f else reliefReady && warpAlpha > 0.003f && wall.parts.any { it.isWarp }
+        if (moving) {
             Matrix.multiplyMM(tmp, 0, viewM, 0, anchor, 0)
             Matrix.multiplyMM(mvp, 0, proj, 0, tmp, 0)
-            warp.updateCameraMapping(frame)
-            warp.begin(background.textureId, mvp, ex, ez)
-            for (part in wall.parts) {
-                if (!part.isWarp) continue
-                if (part.kind == "eye") {
-                    warp.draw(0, part.x, part.y, part.w, part.h, a.eyeClose, a.gazeX, a.gazeY, warpAlpha)
-                } else if (part.kind == "mouth") {
-                    warp.draw(1, part.x, part.y, part.w, part.h, a.mouth, 0f, 0f, warpAlpha)
-                }
-            }
-            warp.end()
+            mapping.update(frame)
+            relief.draw(shape, wall.parts, background.textureId, mapping.ndcToUv, mvp, ex, ez, a)
         }
 
         quads.begin()

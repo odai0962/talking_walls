@@ -19,14 +19,14 @@ enum WallMode {
   story, // الحيط بيحكي قصته
   storyPaused, // ضاعت: الصوت وقف، ولما ترجع بيكمل
   storyDone, // خلص، بيرمش وفي زر "احكيلي مرة تانية"
-  greeting, // أبو حسن بيسلّم
+  greeting, // أبو حسام بيسلّم
   idle, // اضغط واحكي
   listening, // عم بسمع
   thinking, // بيحك دقنه
   speaking, // بيرد
 }
 
-/// الجمل الجاهزة لأبو حسن إذا ما انكتبت بملف الإعدادات.
+/// الجمل الجاهزة لأبو حسام إذا ما انكتبت بملف الإعدادات.
 const Map<String, String> defaultChatLines = {
   'greeting': 'أهلين يا عمي، نوّرت الحارة! اضغط على الزر واحكيلي شو بدك تعرف.',
   'offline': 'النت مقطوع يا عمي، ما بقدر أسمعك هلق. جرّب بعد شوي.',
@@ -110,7 +110,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
         WallMode.storyDone,
       }.contains(mode);
 
-  /// بعد الرد: حيط القصة بيرجع لزر "احكيلي مرة تانية"، وأبو حسن بيستنّى سؤال.
+  /// بعد الرد: حيط القصة بيرجع لزر "احكيلي مرة تانية"، وأبو حسام بيستنّى سؤال.
   WallMode _rest(WallSpec wall) => wall.type == WallType.story ? WallMode.storyDone : WallMode.idle;
 
   // ------------------------------------------------------------ داخلي
@@ -427,7 +427,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
 
   // ------------------------------------------------------------ الحكي
 
-  /// الجمل الجاهزة مكتوبة بلسان أبو حسن، وكل حيط بيحط كلمته بدل "يا عمي".
+  /// الجمل الجاهزة مكتوبة بلسان أبو حسام، وكل حيط بيحط كلمته بدل "يا عمي".
   LineSpec _line(WallSpec wall, String key) {
     final own = wall.lines[key];
     if (own != null) return own;
@@ -439,7 +439,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _startWall(WallSpec wall, WallSession s) async {
     final gen = _gen;
     if (wall.type == WallType.story || micDenied) {
-      // حيط قصة، أو أبو حسن والمايك مرفوض: بيحكي قصته بس (FR-008)
+      // حيط قصة، أو أبو حسام والمايك مرفوض: بيحكي قصته بس (FR-008)
       final story = wall.story ?? (wall.type == WallType.chat ? _line(wall, 'greeting') : null);
       if (story == null || story.isEmpty) {
         mode = WallMode.storyDone;

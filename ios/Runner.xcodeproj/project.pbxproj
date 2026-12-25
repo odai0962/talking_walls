@@ -14,6 +14,8 @@
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		A1B2C3D40000000000000002 /* WallsNativePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000001 /* WallsNativePlugin.swift */; };
 		A1B2C3D40000000000000004 /* ArWallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000003 /* ArWallView.swift */; };
+		A1B2C3D40000000000000008 /* WallRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000007 /* WallRenderer.swift */; };
+		A1B2C3D4000000000000000A /* WallShaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000009 /* WallShaders.swift */; };
 		A1B2C3D40000000000000006 /* TtsSynth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000005 /* TtsSynth.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
@@ -55,6 +57,8 @@
 		7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		A1B2C3D40000000000000001 /* WallsNativePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallsNativePlugin.swift; sourceTree = "<group>"; };
 		A1B2C3D40000000000000003 /* ArWallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArWallView.swift; sourceTree = "<group>"; };
+		A1B2C3D40000000000000007 /* WallRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallRenderer.swift; sourceTree = "<group>"; };
+		A1B2C3D40000000000000009 /* WallShaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallShaders.swift; sourceTree = "<group>"; };
 		A1B2C3D40000000000000005 /* TtsSynth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TtsSynth.swift; sourceTree = "<group>"; };
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
@@ -131,6 +135,8 @@
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				A1B2C3D40000000000000001 /* WallsNativePlugin.swift */,
 				A1B2C3D40000000000000003 /* ArWallView.swift */,
+				A1B2C3D40000000000000007 /* WallRenderer.swift */,
+				A1B2C3D40000000000000009 /* WallShaders.swift */,
 				A1B2C3D40000000000000005 /* TtsSynth.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
@@ -295,6 +301,8 @@
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 				A1B2C3D40000000000000002 /* WallsNativePlugin.swift in Sources */,
 				A1B2C3D40000000000000004 /* ArWallView.swift in Sources */,
+				A1B2C3D40000000000000008 /* WallRenderer.swift in Sources */,
+				A1B2C3D4000000000000000A /* WallShaders.swift in Sources */,
 				A1B2C3D40000000000000006 /* TtsSynth.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

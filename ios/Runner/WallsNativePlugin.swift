@@ -21,14 +21,26 @@ struct FacePartSpec {
   let flipX: Bool
   /// sticker: صورة فوق الرسمة. warp: الرسمة نفسها بتتحرك (عين أو تم).
   var style: String = "sticker"
+  /// ميلان خط العين أو الشفايف بالرسمة (للـ 3D).
+  var tilt: CGFloat = 0
 
   var isWarp: Bool { return style == "warp" }
+}
+
+/// الرسمة بتطلع 3D: ملف العمق، وقديش بتطلع (نسبة من عرضها)، ومكان الرقبة.
+struct ReliefSpec {
+  let asset: String
+  let depth: CGFloat
+  let neckX: CGFloat
+  let neckY: CGFloat
+  let light: CGFloat
 }
 
 struct WallSpec {
   let id: String
   let images: [RefImageSpec]
   let parts: [FacePartSpec]
+  let relief: ReliefSpec?
 }
 
 /// حالة الوجه اللي بتبعتها Flutter، والرسّام بيقرأها كل فريم.
@@ -192,10 +204,28 @@ final class WallsNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
           kind: kind, asset: asset,
           x: number(p["x"]), y: number(p["y"]), w: number(p["w"]), h: number(p["h"]),
           flipX: (p["flipX"] as? NSNumber)?.boolValue ?? false,
-          style: p["style"] as? String ?? "sticker")
+          style: p["style"] as? String ?? "sticker", tilt: number(p["tilt"]))
       }
-      return WallSpec(id: id, images: images, parts: parts)
+      var relief: ReliefSpec? = nil
+      if let r = w["relief"] as? [String: Any], let asset = r["asset"] as? String {
+        relief = ReliefSpec(
+          asset: asset, depth: number(r["depth"]), neckX: number(r["neckX"]), neckY: number(r["neckY"]),
+          light: number(r["light"]))
+      }
+      return WallSpec(id: id, images: images, parts: parts, relief: relief)
     }
+  }
+
+  /// بيقرأ أي ملف من ملفات Flutter (assets).
+  func loadData(_ asset: String) -> Data? {
+    let key = registrar.lookupKey(forAsset: asset)
+    guard let path = Bundle.main.path(forResource: key, ofType: nil),
+      let data = try? Data(contentsOf: URL(fileURLWithPath: path))
+    else {
+      sendWarning("ما لقيت الملف \(asset)")
+      return nil
+    }
+    return data
   }
 
   /// بيقرأ صورة من ملفات Flutter (assets).
