@@ -103,24 +103,37 @@ vec3 moustacheSource(vec2 uv, vec4 box, float tilt, float bow) {
 }
 
 // Lower lip and chin go down, the upper lip lifts a little.
-// z: how far inside the mouth this point is. 0 = on the skin, negative = the soft
-// darkening where a lip turns inwards.
-vec3 mouthSource(vec2 uv, vec4 box, float tilt, float bow) {
+// Inside, the paint of each lip rolls in over its edge and sinks into the dark, so the
+// opening has no cut line around it.
+// z: how deep inside the mouth this point is, 0 = on the skin. w: the tongue, low in
+// the middle. shade: a lip gets darker where it turns inwards.
+vec4 mouthSource(vec2 uv, vec4 box, float tilt, float bow, out float shade) {
+  shade = 1.0;
   float a = box.z * 0.5;
   float h = box.w;
   float up = 1.6 * h;
   float down = 5.0 * h;
   float dx = (uv.x - box.x) / a;
   float v = uv.y - tilt * (uv.x - box.x) - bow * dx * dx - box.y;
-  if (abs(dx) >= 1.5 || v < -up || v > down) return vec3(uv, 0.0);
+  if (abs(dx) >= 1.5 || v < -up || v > down) return vec4(uv, 0.0, 0.0);
   // round lips near the mouth, a wide soft pull on the cheeks and the chin
   float lips = max(0.0, 1.0 - dx * dx);
   float skin = 0.5 * (1.0 + cos(3.14159265 * dx / 1.5));
   float d = u_Face.w * h * lips;
   float e = 0.14 * d;
-  if (v >= -e && v < d) return vec3(box.x, box.y, clamp((v + e) / max(d + e, 1e-6), 0.001, 1.0));
+  float most = 0.5 * min(1.0, 5.0 * d / h);
+  if (v >= -e && v < d) {
+    float over = v + e;   // under the upper lip: a thin roll, then its shadow
+    float under = d - v;  // the lower lip turns in slowly and still catches the light
+    float roll = min(0.45 * h, 0.7 * (d + e));
+    float deep = min(smoothstep(0.0, 0.3 * roll, over), smoothstep(0.0, roll, under));
+    float sv = over < 0.4 * under ? -over : under;
+    float tongue = smoothstep(0.35, 0.8, over / max(d + e, 1e-6)) * smoothstep(0.0, 0.45, lips - 0.35) * min(1.0, 1.4 * d / h);
+    shade = 1.0 - most;
+    return vec4(uv.x, uv.y + sv - v, deep, tongue);
+  }
   float edge = v < 0.0 ? -e - v : v - d;
-  float turn = 0.5 * min(1.0, 5.0 * d / h) * (1.0 - smoothstep(0.0, 0.32 * h, edge));
+  shade = 1.0 - most * (1.0 - smoothstep(0.0, 0.32 * h, edge));
   float sv = v;
   if (v < 0.0) {
     sv = -up + (v + up) * up / max(up - e, 1e-6);
@@ -129,7 +142,7 @@ vec3 mouthSource(vec2 uv, vec4 box, float tilt, float bow) {
     float pull = mix(lips, skin * 0.85, smoothstep(0.0, 0.35, t)) * u_Face.w * h * (1.0 - t) * (1.0 - t);
     sv = max(v - pull, 0.0);
   }
-  return vec3(uv.x, uv.y + sv - v, -turn);
+  return vec4(uv.x, uv.y + sv - v, 0.0, 0.0);
 }
 
 vec3 camera(vec2 uv) {
@@ -147,6 +160,8 @@ vec3 painted(vec2 at) {
   float soft = 0.0;
   float slope = 0.0;
   float grain = 0.0;
+  float deep = 0.0;
+  float tongue = 0.0;
   vec4 iris = vec4(0.0);
   vec2 white = at;
   for (int i = 0; i < 2; i++) {
@@ -172,17 +187,12 @@ vec3 painted(vec2 at) {
     uv = m.xy;
     shade *= m.z;
   } else if (u_Mouth.z > 0.0) {
-    vec3 m = mouthSource(uv, u_Mouth, u_Tilt.z, u_Tilt.w);
+    float lip;
+    vec4 m = mouthSource(uv, u_Mouth, u_Tilt.z, u_Tilt.w, lip);
     uv = m.xy;
-    if (m.z > 0.0) {
-      // جوّا التم: لون الخط الغامق اللي بين الشفايف بالرسمة نفسها، وأغمق لجوّا
-      soft = 0.07 * u_Mouth.z;
-      slope = u_Tilt.z;
-      shade *= mix(0.62, 0.4, smoothstep(0.0, 0.3, m.z)) + 0.15 * smoothstep(0.6, 1.0, m.z);
-      grain = 0.0;
-    } else {
-      shade *= 1.0 + m.z;
-    }
+    deep = m.z;
+    tongue = m.w;
+    shade *= lip;
   }
   vec3 color = camera(uv);
   if (iris.z + iris.w > 0.0) {
@@ -201,6 +211,17 @@ vec3 painted(vec2 at) {
       color += camera(g) - 0.25 * (camera(g - r) + camera(g + r) + camera(g - r.yx) + camera(g + r.yx));
       color = max(color, 0.0);
     }
+  }
+  if (deep > 0.0) {
+    // جوّا التم: لون الخط الغامق اللي بين الشفايف بالرسمة نفسها، واللسان من لون الشفة التحتا
+    vec2 s = vec2(0.07 * u_Mouth.z, 0.07 * u_Mouth.z * u_Tilt.z);
+    vec3 dark = (camera(u_Mouth.xy) + camera(u_Mouth.xy - 2.0 * s) + camera(u_Mouth.xy - s) + camera(u_Mouth.xy + s) + camera(u_Mouth.xy + 2.0 * s)) * 0.2;
+    vec2 low = u_Mouth.xy + vec2(0.0, 0.45 * u_Mouth.w);
+    vec3 flesh = (camera(low - 2.0 * s) + camera(low - s) + camera(low + s) + camera(low + 2.0 * s)) * 0.25;
+    // متوسط الشفة لونه حي، والخط لون ظلها: جوّا التم بيضل من نفس العيلة
+    dark = min(dark * 0.7, flesh * 0.32);
+    // العتمة تبعت الحد (shade) بتنضرب بعدين، فبنرجّعها هون
+    color = mix(color, mix(dark, flesh * 0.42, 0.5 * tongue) / max(shade, 0.3), deep);
   }
   if (u_Glint.x > 0.0) {
     // وهي بتحكي: موجة ضو خفيفة بتطلع من الشفايف، والحروف الفاتحة بس بتلقطها

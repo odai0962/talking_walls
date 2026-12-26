@@ -5,8 +5,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talking_walls/audio/envelope.dart';
 import 'package:talking_walls/audio/voice.dart';
+import 'package:talking_walls/voice/engine.dart';
 import 'package:talking_walls/voice/jordanian.dart';
-import 'package:talking_walls/voice/local_voice.dart';
+import 'package:talking_walls/voice/studio.dart';
 import 'package:talking_walls/voice/tashkeel.dart';
 
 void main() {
@@ -62,8 +63,8 @@ void main() {
       return;
     }
     final bytes = model.readAsBytesSync();
-    expect(bytes.length, LocalVoice.kareemSize);
-    final table = Uint8List.sublistView(bytes, LocalVoice.soundTable, LocalVoice.soundTable + 256 * soundSize);
+    expect(bytes.length, VoiceEngine.kareemSize);
+    final table = Uint8List.sublistView(bytes, VoiceEngine.soundTable, VoiceEngine.soundTable + 256 * soundSize);
     final ids = {
       for (final l in File('assets/voice/kareem.tokens.txt').readAsLinesSync())
         if (l.lastIndexOf(' ') > 0) l.substring(0, l.lastIndexOf(' ')): int.parse(l.substring(l.lastIndexOf(' ') + 1)),
@@ -82,10 +83,10 @@ void main() {
     try {
       final copy = model.copySync('${dir.path}/kareem.onnx');
       File('assets/voice/kareem.tokens.txt').copySync('${dir.path}/kareem.tokens.txt');
-      await LocalVoice.teachG(dir);
+      await VoiceEngine.teachG(dir);
       final now = copy.readAsBytesSync();
       expect(now.length, bytes.length);
-      final row = LocalVoice.soundTable + ids['ɡ']! * soundSize;
+      final row = VoiceEngine.soundTable + ids['ɡ']! * soundSize;
       expect(now.sublist(row, row + soundSize), g);
       var changed = 0;
       for (var i = 0; i < now.length; i++) {
@@ -144,5 +145,25 @@ void main() {
     final env = Envelope.fromWav(wav(x, 22050))!;
     expect(env.duration.inMilliseconds, closeTo(1000, 40));
     expect(env.at(const Duration(milliseconds: 500)), greaterThan(0.3));
+  });
+
+  test('كل الأصوات بنفس العلو، وما في إشي بيتكسّر', () {
+    Float32List tone(double loud) => Float32List.fromList([
+          for (var i = 0; i < 48000; i++) loud * math.sin(i * 0.06) * (0.4 + 0.6 * math.sin(i * 0.0005).abs()),
+        ]);
+    for (final loud in [0.05, 0.3, 0.95]) {
+      final y = finish(tone(loud), 24000);
+      expect(loudness(y, 24000), closeTo(target, 1), reason: '$loud');
+      expect(y.fold(0.0, (m, v) => math.max(m, v.abs())), lessThanOrEqualTo(ceiling + 1e-6));
+      expect(y.first, 0);
+      expect(y.last.abs(), lessThan(0.001));
+    }
+    // قمة وحدة عالية: بتنمسك، والباقي بيضل زي ما هو
+    final x = tone(0.3)..[20000] = 3;
+    final far = x[5000];
+    limit(x, 24000);
+    expect(x[20000], lessThanOrEqualTo(ceiling + 1e-6));
+    expect(x[5000], far);
+    expect(finish(Float32List(24000), 24000).every((v) => v == 0), isTrue);
   });
 }

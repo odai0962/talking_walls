@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -30,6 +31,9 @@ inline V3 unit(V3 a) { return a * (1.0 / std::max(1e-12, norm(a))); }
 struct Pose {
   double r[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   V3 t{0, 0, 0};
+  // The lens as the wall itself shows it, against the numbers of the phone. Some phones tell the wrong ones, and a
+  // photo of the wall was taken with another lens.
+  double zoom = 1;
   V3 rot(V3 p) const {
     return {r[0] * p.x + r[1] * p.y + r[2] * p.z, r[3] * p.x + r[4] * p.y + r[5] * p.z, r[6] * p.x + r[7] * p.y + r[8] * p.z};
   }
@@ -65,6 +69,7 @@ Pose nudge(const Pose &p, const double *d) {
   Pose tmp;
   std::memcpy(tmp.r, e, sizeof e);
   q.t = tmp.rot(p.t) + V3{d[3], d[4], d[5]};
+  q.zoom = p.zoom;
   // keep it a rotation
   V3 a = unit({q.r[0], q.r[1], q.r[2]}), b{q.r[3], q.r[4], q.r[5]};
   b = unit(b - a * dot(a, b));
@@ -72,6 +77,13 @@ Pose nudge(const Pose &p, const double *d) {
   const double rr[9] = {a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z};
   std::memcpy(q.r, rr, sizeof rr);
   return q;
+}
+
+/// Made of numbers, and really a rotation.
+bool sound(const Pose &p) {
+  double sum = 0;
+  for (double v : p.r) sum += v * v;
+  return std::fabs(sum - 3) < 0.01 && std::isfinite(p.t.x + p.t.y + p.t.z);
 }
 
 bool solve6(double *A, double *b) {  // Cholesky, in place
@@ -110,8 +122,15 @@ struct Match {
   double err = 0;
 };
 
+Cam zoomed(Cam K, double zoom) {
+  K.fx *= zoom, K.fy *= zoom;
+  return K;
+}
+
 /// Robust pose from points: Gauss-Newton with a Tukey weight. Returns the points within `width` pixels.
-int refine(Pose &pose, std::vector<Match> &ms, const Cam &K, double width, int rounds) {
+/// left: how badly they fit in the end.
+int refine(Pose &pose, std::vector<Match> &ms, const Cam &lens, double width, int rounds, double *left = nullptr) {
+  const Cam K = zoomed(lens, pose.zoom);
   double lambda = 1e-6;
   auto cost = [&](const Pose &p) {
     double c = 0;
@@ -160,6 +179,7 @@ int refine(Pose &pose, std::vector<Match> &ms, const Cam &K, double width, int r
       if (lambda > 1e4) break;
     }
   }
+  if (left) *left = best;
   int n = 0;
   for (auto &m : ms) {
     const V3 q = pose.at(m.p);
@@ -237,7 +257,7 @@ int p3p(const V3 *P, const V3 *f, Pose *out) {
     mul3(Fc, FwT, o.r);
     o.t = {0, 0, 0};
     o.t = X[0] - o.rot(P[0]);
-    n++;
+    if (sound(o)) n++;  // two of the three can be the same place in the picture
   }
   return n;
 }
@@ -706,11 +726,15 @@ struct Frame {
   Pyramid img;
   double turn[9];
   bool hasTurn = false;
+  // the same moment with more detail, only when looking for a small or far wall
+  Cam fineK;
+  Gray fine;
 };
 
 /// Moves the pose from where it was to where the wall is in this frame.
 /// tried: the points looked for in the full picture (first), and those that were there (second = 1).
 bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *error, bool wide, std::vector<std::pair<int, int>> *tried_) {
+  if (!sound(pose)) return false;
   const int levels = (int)fr.img.size();
   // the view of the model that was taken from nearest to here
   const V3 eye = pose.eye();
@@ -725,6 +749,7 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
       if (c > sb) second = best, ss = sb, best = i, sb = c;
       else if (c > ss) second = i, ss = c;
     }
+    if (best < 0) return false;
     use.push_back(best);
     if (second >= 0) use.push_back(second);
   }
@@ -733,6 +758,7 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
   float got = 0, tried = 1;
   for (int l = wide ? levels - 1 : std::min(levels - 1, 2); l >= 0; l--) {
     const Gray &img = fr.img[l];
+    const Cam K = zoomed(fr.K, pose.zoom);
     const double k = 1.0 / (1 << l);
     const int want = l >= 2 ? 70 : l == 1 ? 110 : 150;
     ms.clear();
@@ -747,9 +773,9 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
       for (int pi : kv.points) {
         const V3 q = pose.at(m.points[pi].p);
         if (q.z < 1e-3) continue;
-        const double u = fr.K.fx * q.x / q.z + fr.K.cx, v = fr.K.fy * q.y / q.z + fr.K.cy;
+        const double u = K.fx * q.x / q.z + K.cx, v = K.fy * q.y / q.z + K.cy;
         const double edge = 6.0 * (1 << l);
-        if (u < edge || v < edge || u > fr.K.w - edge || v > fr.K.h - edge) continue;
+        if (u < edge || v < edge || u > K.w - edge || v > K.h - edge) continue;
         if (dot(pose.rot(m.points[pi].n), q) > -0.12 * norm(q)) continue;  // seen from the side or behind
         in.push_back(pi);
       }
@@ -766,7 +792,7 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
           J[2] = K.fy * iz * (a.y - y * a.z), J[3] = K.fy * iz * (b.y - y * b.z);
         };
         double Ji[4], Jk[4];
-        jac(fr.K, q, pose.rot(e1), pose.rot(e2), Ji);
+        jac(K, q, pose.rot(e1), pose.rot(e2), Ji);
         jac(kv.K, c, kv.pose.rot(e1), kv.pose.rot(e2), Jk);
         const double d = Ji[0] * Ji[3] - Ji[1] * Ji[2];
         if (std::fabs(d) < 1e-12) continue;
@@ -774,7 +800,7 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
         const double s = 1 << l;
         const double B[4] = {s * (Jk[0] * inv[0] + Jk[1] * inv[2]), s * (Jk[0] * inv[1] + Jk[1] * inv[3]),
                              s * (Jk[2] * inv[0] + Jk[3] * inv[2]), s * (Jk[2] * inv[1] + Jk[3] * inv[3])};
-        const double u = fr.K.fx * q.x / q.z + fr.K.cx, v = fr.K.fy * q.y / q.z + fr.K.cy;
+        const double u = K.fx * q.x / q.z + K.cx, v = K.fy * q.y / q.z + K.cy;
         float x = (float)((u + 0.5) * k - 0.5), y = (float)((v + 0.5) * k - 0.5);
         seen++;
         if (tried_) tried_->push_back({in[(size_t)at], 0});
@@ -790,12 +816,25 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
     }
     Pose next = pose;
     refine(next, ms, fr.K, 8.0 * (1 << l), 4);
-    const int n = refine(next, ms, fr.K, l ? 2.5 * (1 << l) : 2.0, 8);
+    double left = 0;
+    int n = refine(next, ms, fr.K, l ? 2.5 * (1 << l) : 2.0, 8, &left);
     if (n < 10) {
       if (l < 2) return false;
       continue;
     }
     pose = next;
+    if (l == 0) {
+      // the lens, a little better with every picture: only when the wall is seen so that it shows
+      for (const double s : {1.03, 1 / 1.03}) {
+        Pose other = next;
+        double c = 0;
+        other.zoom *= s, other.t.z *= s;
+        if (other.zoom < 0.3 || other.zoom > 4) continue;
+        const int k = refine(other, ms, fr.K, 2.0, 6, &c);
+        if (c < 0.99 * left && k >= n) pose = other, left = c, n = k;
+      }
+      refine(next = pose, ms, fr.K, 2.0, 0);
+    }
     got = (float)n, tried = (float)std::max(1, seen);
   }
   double e = 0;
@@ -820,7 +859,7 @@ struct Rng {
   }
 };
 
-Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, const Cam &K) {
+Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, const Cam &lens) {
   Found best;
   best.model = -1;
   const int n = (int)m.at.size();
@@ -852,18 +891,19 @@ Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, con
   std::vector<double> tol(pairs.size());
   for (size_t i = 0; i < pairs.size(); i++) {
     const Feature &f = fs[pairs[i].f];
-    ray[i] = unit({(f.x - K.cx) / K.fx, (f.y - K.cy) / K.fy, 1});
+    ray[i] = unit({(f.x - lens.cx) / lens.fx, (f.y - lens.cy) / lens.fy, 1});
     tol[i] = std::max(4.0, 1.5 * f.size);
   }
   auto fits = [&](const Pose &p, std::vector<int> *in) {
+    const Cam K = zoomed(lens, p.zoom);
     int c = 0;
     if (in) in->clear();
     for (size_t i = 0; i < pairs.size(); i++) {
       const V3 q = p.at(m.at[pairs[i].p]);
-      if (q.z < 1e-3) continue;
+      if (!(q.z >= 1e-3)) continue;
       const Feature &f = fs[pairs[i].f];
       const double du = K.fx * q.x / q.z + K.cx - f.x, dv = K.fy * q.y / q.z + K.cy - f.y;
-      if (du * du + dv * dv > tol[i] * tol[i]) continue;
+      if (!(du * du + dv * dv <= tol[i] * tol[i])) continue;
       if (dot(p.rot(m.facing[pairs[i].p]), q) > 0) continue;
       c++;
       if (in) in->push_back((int)i);
@@ -901,12 +941,31 @@ Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, con
   if (top < 8) return best;
   std::vector<int> in;
   std::vector<Match> ms;
+  for (const Pair &p : pairs) ms.push_back({m.at[p.p], fs[p.f].x, fs[p.f].y, 1.0 / (1 + 0.25 * fs[p.f].size)});
+  double left = 0;
+  refine(pose, ms, lens, 6.0, 10, &left);
+  auto lensStep = [&](std::initializer_list<double> steps) {
+    const Pose from = pose;
+    bool better = false;
+    for (const double s : steps) {
+      Pose other = from;
+      double c = 0;
+      other.zoom *= s, other.t.z *= s;
+      refine(other, ms, lens, 12.0, 8);
+      refine(other, ms, lens, 6.0, 10, &c);
+      if (c < 0.985 * left && other.zoom > 0.3 && other.zoom < 4 && sound(other)) pose = other, left = c, better = true;
+    }
+    return better;
+  };
+  lensStep({0.5, 0.7, 1.4, 2.0, 2.8});
+  for (int r = 0; r < 3 && lensStep({1.12, 1 / 1.12}); r++) {
+  }
   for (int r = 0; r < 3; r++) {
     fits(pose, &in);
     ms.clear();
     for (int i : in) ms.push_back({m.at[pairs[i].p], fs[pairs[i].f].x, fs[pairs[i].f].y, 1.0 / (1 + 0.25 * fs[pairs[i].f].size)});
     if (ms.size() < 6) return best;
-    refine(pose, ms, K, 6.0, 10);
+    refine(pose, ms, lens, 6.0, 10);
   }
   top = fits(pose, &in);
   // different places, not one place many times
@@ -985,9 +1044,10 @@ struct WV {
   std::thread worker;
   std::mutex mu;
   std::condition_variable cv;
-  std::shared_ptr<Frame> job, jobFrame;
+  std::shared_ptr<Frame> job, looking, jobFrame;
   Found answer;
   int generation = 0, jobGeneration = 0;
+  int looks = 0;  // since it was last found
 
   std::atomic<int> last[4] = {{0}, {0}, {-1}, {0}};
 
@@ -995,9 +1055,10 @@ struct WV {
     const auto t0 = std::chrono::steady_clock::now();
     Found best;
     int near = -1;
-    const auto fs = features(f.img[0], false, 900);
+    const bool fine = !f.fine.d.empty();
+    const auto fs = fine ? features(f.fine, false, 1400) : features(f.img[0], false, 900);
     for (int i = 0; i < (int)models.size(); i++) {
-      Found r = searchModel(*models[i], i, fs, f.K);
+      Found r = searchModel(*models[i], i, fs, fine ? f.fineK : f.K);
       if (r.model >= 0 && (best.model < 0 || r.fits > best.fits)) best = r, near = i;
       else if (best.model < 0 && r.fits > best.fits) best = r, near = i;
       else if (best.model < 0 && r.fits == best.fits && r.matches > best.matches) best.matches = r.matches;
@@ -1078,7 +1139,65 @@ int wv_add_image(WV *w, int wall, const uint8_t *gray, int wd, int ht, int strid
   return (int)m->at.size();
 }
 
-int wv_add_model(WV *, int, const uint8_t *, int) { return -1; }
+int wv_add_model(WV *w, int wall, const uint8_t *data, int size) {
+  // tools/prepare_statue.py writes it (little endian):
+  // "WVM1", int32 views, features, points
+  // each view: int32 w, h; float K[4], pose[12]; w*h grey
+  // features: float xyz + facing each; then 128 bytes each
+  // points: float xyz + normal, int32 view
+  const uint8_t *p = data, *end = data + size;
+  auto need = [&](int64_t n) { return end - p >= n; };
+  auto ints = [&](int32_t *o, int n) { std::memcpy(o, p, 4 * (size_t)n), p += 4 * n; };
+  auto reals = [&](float *o, int n) { std::memcpy(o, p, 4 * (size_t)n), p += 4 * n; };
+  int32_t n[3];
+  if (!need(16) || std::memcmp(p, "WVM1", 4) != 0) return -1;
+  p += 4;
+  ints(n, 3);
+  if (n[0] < 1 || n[0] > 200 || n[1] < 60 || n[1] > 60000 || n[2] < 40 || n[2] > 200000) return -1;
+  auto m = std::make_shared<Model>();
+  m->wall = wall;
+  m->flat = false;
+  for (int i = 0; i < n[0]; i++) {
+    int32_t s[2];
+    float v[16];
+    if (!need(72)) return -1;
+    ints(s, 2);
+    reals(v, 16);
+    if (s[0] < 64 || s[1] < 64 || s[0] > 4096 || s[1] > 4096 || !need((int64_t)s[0] * s[1])) return -1;
+    KeyView k;
+    k.K = {v[0], v[1], v[2], v[3], s[0], s[1]};
+    for (int r = 0; r < 3; r++)
+      for (int c = 0; c < 3; c++) k.pose.r[r * 3 + c] = v[4 + r * 4 + c];
+    k.pose.t = {v[7], v[11], v[15]};
+    Gray g;
+    g.w = s[0], g.h = s[1];
+    g.d.resize((size_t)s[0] * s[1]);
+    for (size_t j = 0; j < g.d.size(); j++) g.d[j] = p[j];
+    p += g.d.size();
+    k.img = pyramid(std::move(g), 5);
+    m->views.push_back(std::move(k));
+  }
+  if (!need((int64_t)n[1] * 152 + (int64_t)n[2] * 28)) return -1;
+  for (int i = 0; i < n[1]; i++) {
+    float v[6];
+    reals(v, 6);
+    m->at.push_back({v[0], v[1], v[2]});
+    m->facing.push_back({v[3], v[4], v[5]});
+  }
+  m->desc.assign(p, p + (size_t)n[1] * 128);
+  p += (size_t)n[1] * 128;
+  for (int i = 0; i < n[2]; i++) {
+    float v[6];
+    int32_t view;
+    reals(v, 6);
+    ints(&view, 1);
+    if (view < 0 || view >= n[0]) return -1;
+    m->views[(size_t)view].points.push_back((int)m->points.size());
+    m->points.push_back({{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, view});
+  }
+  w->models.push_back(m);
+  return n[1];
+}
 
 void wv_last_search(WV *w, int *out) {
   for (int i = 0; i < 4; i++) out[i] = w->last[i];
@@ -1092,7 +1211,7 @@ void wv_seen(WV *w, float *out) {
 
 void wv_reset(WV *w) {
   w->now = -1;
-  w->missed = 0;
+  w->missed = 0, w->looks = 0;
   w->seen.clear();
   w->recent.clear();
   std::lock_guard<std::mutex> l(w->mu);
@@ -1110,8 +1229,9 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
   fr->K = {K[0], K[1], K[2], K[3], wd, ht};
   fr->img = pyramid(load(gray, wd, ht, stride, 560, &fr->K), 4);
   if (turn) {
-    for (int i = 0; i < 9; i++) fr->turn[i] = turn[i];
-    fr->hasTurn = true;
+    Pose t;
+    for (int i = 0; i < 9; i++) t.r[i] = fr->turn[i] = turn[i];
+    fr->hasTurn = sound(t);
   }
   float share = 0, error = 9;
   std::vector<std::pair<int, int>> tried;
@@ -1157,7 +1277,39 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
     }
   }
   w->recent.push_back(fr);
-  while (w->recent.size() > 20) w->recent.pop_front();
+  if (w->recent.size() > 16) {
+    // a slow phone looks for longer than this: keep every second picture, and the turns between them
+    std::shared_ptr<Frame> looking;
+    if (w->threaded) {
+      std::lock_guard<std::mutex> l(w->mu);
+      looking = w->looking;
+    }
+    std::deque<std::shared_ptr<Frame>> kept;
+    Pose turned;
+    bool whole = true, drop = false;
+    for (const auto &r : w->recent) {
+      Pose t;
+      if (r->hasTurn) std::memcpy(t.r, r->turn, sizeof t.r);
+      else whole = false;
+      mul3(t.r, turned.r, turned.r);
+      drop = !drop && r != looking && r != fr;
+      if (drop) continue;
+      if (r != looking) {
+        std::memcpy(r->turn, turned.r, sizeof r->turn);
+        r->hasTurn = whole;
+      }
+      turned = Pose(), whole = true;
+      kept.push_back(r);
+    }
+    w->recent.swap(kept);
+  }
+  // each second look is at a finer picture: slower, and it sees a wall that is far away
+  const auto look = [&] {
+    if (w->looks++ % 2 == 0) return;
+    fr->fineK = {K[0], K[1], K[2], K[3], wd, ht};
+    fr->fine = load(gray, wd, ht, stride, 900, &fr->fineK);
+    if (fr->fine.w <= fr->img[0].w) fr->fine = Gray();
+  };
 
   if (w->now < 0 || w->missed > 0) {
     Found r;
@@ -1169,6 +1321,7 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
         if (w->jobGeneration == w->generation) r = w->answer, from = w->jobFrame;
       }
     } else {
+      look();
       r = w->search(*fr), from = fr;
     }
     if (r.model >= 0) {
@@ -1185,21 +1338,22 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
       }
       if (ok) {
         if (w->now != r.model) w->seen.clear();
-        w->now = r.model, w->pose = p, w->missed = 0;
+        w->now = r.model, w->pose = p, w->missed = 0, w->looks = 0;
       }
       else share = 0, error = 9;
     }
     if ((w->now < 0 || w->missed > 0) && w->threaded) {
       std::lock_guard<std::mutex> l(w->mu);
       if (!w->busy) {
-        w->busy = true, w->job = fr, w->jobGeneration = w->generation;
+        look();
+        w->busy = true, w->job = w->looking = fr, w->jobGeneration = w->generation;
         w->cv.notify_one();
       }
     }
   }
   if (w->now < 0) return -1;
   put(w->pose, out);
-  out[12] = share, out[13] = error;
+  out[12] = share, out[13] = error, out[14] = (float)w->pose.zoom;
   return w->models[w->now]->wall;
 }
 

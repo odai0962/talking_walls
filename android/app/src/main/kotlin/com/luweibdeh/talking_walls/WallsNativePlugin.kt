@@ -85,11 +85,15 @@ data class Relief(
     }
 }
 
+/** مجسّم مش رسمة: asset شكله ومفاصله، و views للتعرّف عليه من أي جهة. */
+data class StatueSpec(val asset: String, val views: String)
+
 data class WallSpec(
     val id: String,
     val images: List<RefImage>,
     val parts: List<FacePart>,
     val relief: Relief? = null,
+    val statue: StatueSpec? = null,
 )
 
 /** حالة الوجه اللي بتبعتها Flutter كل شوي، والرسّام بيقرأها كل فريم. */
@@ -101,6 +105,9 @@ class FaceState {
     @Volatile var mouth: Float = 0f
     @Volatile var thinking: Boolean = false
     @Volatile var glance: Boolean = false
+
+    /** بنات النافورة: لكل وحدة شغّالة [مين، شو بتعمل، من قديش، طوله، بتحكي، فتحة التم]. قائمة جديدة مع كل رسالة. */
+    @Volatile var acts: FloatArray = FloatArray(0)
 }
 
 /**
@@ -229,6 +236,8 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 face.mouth = (call.argument<Double>("mouth") ?: 0.0).toFloat()
                 face.thinking = call.argument<Boolean>("thinking") ?: false
                 face.glance = call.argument<Boolean>("glance") ?: false
+                val acts = call.argument<List<Double>>("acts") ?: emptyList()
+                face.acts = FloatArray(acts.size) { acts[it].toFloat() }
                 result.success(null)
             }
             "restartTracking" -> {
@@ -295,7 +304,8 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 post = (it["post"] as? List<*>)?.map { v -> (v as Number).toFloat() } ?: emptyList(),
             )
         }
-        WallSpec(w["id"] as String, images, parts, relief)
+        val statue = (w["statue"] as? Map<*, *>)?.let { StatueSpec(it["asset"] as String, it["views"] as String) }
+        WallSpec(w["id"] as String, images, parts, relief, statue)
     }
 
     /** بيقرأ أي ملف من ملفات Flutter (assets). */

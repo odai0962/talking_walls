@@ -24,7 +24,8 @@ int wv_add_model(WV *, int wall, const uint8_t *data, int size);
 // One camera image. K = fx, fy, cx, cy in its pixels. turn: how the camera turned since the last call
 // (3x3, new camera from old camera), or NULL. Returns the wall in view, or -1.
 // out[0..11] = [R|t] by rows, camera from wall. out[12] = share of the points that fit; 0 = lost just now, the place is
-// a guess for a few frames. out[13] = error in pixels.
+// a guess for a few frames. out[13] = error in pixels. out[14]: the wall shows what the lens really is, K's fx and fy
+// times this. Draw with it.
 int wv_frame(WV *, const uint8_t *gray, int w, int h, int stride, const float K[4], const float *turn, float *out);
 
 // How the last search went, for the hints on the screen: likenesses, fits, nearest wall (or -1), milliseconds.

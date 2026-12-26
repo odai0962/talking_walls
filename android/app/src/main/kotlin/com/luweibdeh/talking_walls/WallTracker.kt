@@ -10,8 +10,11 @@ import java.nio.ByteBuffer
 internal class WallTracker {
     private var handle = create()
 
-    /** [R|t] صف صف (الكاميرا من الحيط، وعرض الرسمة = 1)، وبعدهم قديش النقاط راكبة، والغلط بالبكسل. */
-    val pose = FloatArray(14)
+    /** [R|t] صف صف (الكاميرا من الحيط، وعرض الرسمة = 1)، وبعدهم قديش النقاط راكبة، والغلط بالبكسل، وتصحيح العدسة. */
+    val pose = FloatArray(15)
+
+    /** العدسة زي ما الرسمة نفسها بتبيّنها: في موبايلات أرقامها غلط، والصورة على شاشة انأخدت بعدسة تانية. */
+    val lens = FloatArray(4)
 
     /** آخر بحث: شبه، راكب، رقم الحيط الأقرب، الوقت بالميلي ثانية. */
     val search = IntArray(4)
@@ -31,6 +34,11 @@ internal class WallTracker {
     fun look(luma: ByteBuffer, w: Int, h: Int, stride: Int, k: FloatArray, turn: FloatArray?): Int {
         val wall = frame(handle, luma, w, h, stride, k, turn, pose)
         lastSearch(handle, search)
+        k.copyInto(lens)
+        if (wall >= 0 && pose[14] > 0f) {
+            lens[0] *= pose[14]
+            lens[1] *= pose[14]
+        }
         return wall
     }
 

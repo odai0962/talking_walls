@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../chat/local_brain.dart';
@@ -155,7 +156,7 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
                   const _DevNote('مفتاح Claude مش محطوط، أبو حسام ما رح يقدر يرد (شوف README).'),
                 if (c.voiceProblem != null)
                   _DevNote('الصوت: ${c.voiceProblem}\nإذا ما في صوت عربي: الإعدادات ← تحويل النص إلى كلام، ونزّل العربي.'),
-                if (c.config.problems.isNotEmpty)
+                if (kDebugMode && c.config.problems.isNotEmpty)
                   _DevNote('بملف الحيطان ${c.config.problems.length} ملاحظة، شوفها بشاشة المطوّر.'),
                 Text(
                   '${c.config.walls.length} حيطان جاهزة',

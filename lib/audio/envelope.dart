@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'pcm.dart';
+
 /// علو الصوت بكل لحظة (0..1)، بنستخدمه لفتحة التم (FR-004).
 class Envelope {
   Envelope(this.levels, {this.frameSeconds = 0.02});
@@ -42,79 +44,22 @@ class Envelope {
   /// بيقرأ ملف WAV (PCM 8/16/24/32 أو float) وبيحسب علو الصوت كل 20ms.
   /// بيرجّع null إذا الملف مش WAV مفهوم.
   static Envelope? fromWav(Uint8List bytes) {
-    if (bytes.length < 44) return null;
-    final data = ByteData.sublistView(bytes);
-    String tag(int o) => String.fromCharCodes(bytes.sublist(o, o + 4));
-    if (tag(0) != 'RIFF' || tag(8) != 'WAVE') return null;
+    final pcm = Pcm.fromWav(bytes);
+    return pcm == null ? null : Envelope.of(pcm);
+  }
 
-    var format = 0, channels = 0, sampleRate = 0, bits = 0;
-    int? dataStart;
-    var dataSize = 0;
-    var p = 12;
-    while (p + 8 <= bytes.length) {
-      final id = tag(p);
-      var size = data.getUint32(p + 4, Endian.little);
-      final body = p + 8;
-      if (id == 'fmt ') {
-        format = data.getUint16(body, Endian.little);
-        channels = data.getUint16(body + 2, Endian.little);
-        sampleRate = data.getUint32(body + 4, Endian.little);
-        bits = data.getUint16(body + 14, Endian.little);
-        if (format == 0xFFFE && size >= 26) {
-          format = data.getUint16(body + 24, Endian.little); // WAVE_FORMAT_EXTENSIBLE
-        }
-      } else if (id == 'data') {
-        dataStart = body;
-        // بعض الأدوات بتكتب الحجم صفر أو أكبر من الملف: منكمّل لآخر الملف
-        if (size == 0 || size == 0xFFFFFFFF || body + size > bytes.length) {
-          size = bytes.length - body;
-        }
-        dataSize = size;
-        break;
-      }
-      p = body + size + (size.isOdd ? 1 : 0);
-    }
-    if (dataStart == null || channels == 0 || sampleRate == 0 || bits == 0) return null;
-    if (format != 1 && format != 3) return null;
-
-    final bytesPerSample = bits ~/ 8;
-    final frameBytes = bytesPerSample * channels;
-    final totalFrames = dataSize ~/ frameBytes;
-    if (totalFrames == 0) return null;
-
-    double sampleAt(int offset) {
-      if (format == 3) {
-        return bits == 64
-            ? data.getFloat64(offset, Endian.little)
-            : data.getFloat32(offset, Endian.little);
-      }
-      switch (bits) {
-        case 8:
-          return (data.getUint8(offset) - 128) / 128.0;
-        case 16:
-          return data.getInt16(offset, Endian.little) / 32768.0;
-        case 24:
-          final v = data.getUint8(offset) |
-              (data.getUint8(offset + 1) << 8) |
-              (data.getInt8(offset + 2) << 16);
-          return v / 8388608.0;
-        case 32:
-          return data.getInt32(offset, Endian.little) / 2147483648.0;
-      }
-      return 0;
-    }
-
+  factory Envelope.of(Pcm pcm) {
     const frameSeconds = 0.02;
-    final window = math.max(1, (sampleRate * frameSeconds).round());
+    final x = pcm.samples;
+    final window = math.max(1, (pcm.rate * frameSeconds).round());
     final rms = <double>[];
-    for (var start = 0; start < totalFrames; start += window) {
-      final end = math.min(totalFrames, start + window);
+    for (var start = 0; start < x.length; start += window) {
+      final end = math.min(x.length, start + window);
       var sum = 0.0;
       // كل عيّنتين كفاية للحساب، وأسرع
       var count = 0;
       for (var f = start; f < end; f += 2) {
-        final s = sampleAt(dataStart + f * frameBytes);
-        sum += s * s;
+        sum += x[f] * x[f];
         count++;
       }
       rms.add(count == 0 ? 0 : math.sqrt(sum / count));

@@ -17,7 +17,8 @@ class ArBridge {
 
   /// أحداث: {type: tracking, wall, tracked} / {type: ready, images} /
   /// {type: warning, message} / {type: error, code, message} /
-  /// {type: status, reason, wall, share, matches, fits, near, ms}
+  /// {type: status, reason, wall, share, matches, fits, near, ms, facing}
+  /// facing: أي وحدة من بنات النافورة قدّام الكاميرا (بـ tracking كمان).
   static final Stream<Map<String, dynamic>> events = _eventChannel
       .receiveBroadcastStream()
       .map((e) => Map<String, dynamic>.from(e as Map));
@@ -43,6 +44,7 @@ class ArBridge {
     required double mouth,
     required bool thinking,
     bool glance = false,
+    List<double> acts = const [],
   }) =>
       _channel.invokeMethod('setFace', {
         'wall': wall,
@@ -52,6 +54,7 @@ class ArBridge {
         'mouth': mouth,
         'thinking': thinking,
         'glance': glance,
+        'acts': acts,
       });
 }
 

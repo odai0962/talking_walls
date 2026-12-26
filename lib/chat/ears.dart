@@ -19,6 +19,12 @@ class Ears {
   bool _initTried = false;
   bool ready = false;
   bool denied = false;
+
+  /// يمكن الإذن تغيّر من الإعدادات: نجرّب من جديد.
+  void askAgain() {
+    denied = false;
+    _initTried = false;
+  }
   String? localeId;
   String _words = '';
   String? _error;

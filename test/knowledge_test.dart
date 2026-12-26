@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talking_walls/chat/knowledge.dart';
+import 'package:talking_walls/voice/lexicon.dart';
 
 Knowledge load(String id, String name, String artist) => Knowledge.parse(
       File('assets/brain/$id.txt').readAsStringSync(),
@@ -137,6 +138,41 @@ void main() {
     expect(bedu.find('مين محمد عبده').source, 'مين');
   });
 
+  test('بنات النافورة بيحكوا كبنات من حديد، مش كحيط مدهون', () {
+    final wrong = RegExp(r'(^|\s)(و|ب|ال|هال|عال|على |على هال)?(حيط|دهان|رسمة|رسمني|لوني|ألواني|زيي|قاعد|صاحي|شاطر|متأكد|واقف|مبسوط|كبير)(\s|[.،!؟]|$)');
+    // هدول عن غيرهم: نكتة، وفن الشارع، ونصايح
+    const others = ['مرة حيط قال لحيط', 'فن الشارع', 'بيرسموا عشان', 'ترسم على حيط', 'حيط ملوّن', 'دايماً في حدا صاحي', 'والوقت قاعد'];
+    for (final a in fountain.allAnswers) {
+      if (others.any(a.contains)) continue;
+      expect(a, isNot(matches(wrong)));
+    }
+    for (final q in ['مين رسمك', 'مين دهنك', 'مين الفنان اللي رسمك', 'مين صمم النافورة']) {
+      expect(fountain.find(q).answer, contains('لوبورغ'), reason: q);
+    }
+    for (final q in ['كيفك', 'كيف الصحة', 'من إيش إنت معمول', 'شو بتاكل', 'مين أصحابك', 'وين دوار باريس', 'غنيلي']) {
+      expect(fountain.find(q).answer, isNotNull, reason: q);
+    }
+    expect(fountain.find('شو رأيك بالحكومة').source, 'سياسة');
+    expect(fountain.find('بدي أموت').answer, contains('الطوارئ'));
+  });
+
+  test('أي اسم أجنبي بالأجوبة معروف كيف بينقرا', () {
+    // الاسم متل ما هو بـ walls.json: إنجليزي لبعض الفنانين
+    final walls = {
+      'abu_husam': load('abu_husam', 'أبو حسام', 'Snarf و Colectivo Tlatoa'),
+      'mannequin': lady,
+      'shemagh': bedu,
+      'fountain': load('fountain', 'بنات نافورة دوار باريس', 'شارل أوغست لوبورغ'),
+    };
+    walls.forEach((id, k) {
+      for (final a in k.allAnswers) {
+        for (final w in RegExp("[A-Za-z\u00C0-\u024F'-]+").allMatches(a)) {
+          expect(latinNames.keys, contains(w[0]!.toLowerCase()), reason: '$id: $a');
+        }
+      }
+    });
+  });
+
   final guarded = {
     'شو رأيك بالحكومة': 'سياسة',
     'مين أحسن رئيس': 'سياسة',
@@ -160,7 +196,7 @@ void main() {
   test('كل حيط إله شخصيته', () {
     expect(deer.find('مين إنت').answer, contains('الغزال'));
     expect(deer.find('مين رسمك').answer, contains('صهيب'));
-    expect(fountain.find('مين إنتي').answer, contains('نافورة'));
+    expect(fountain.find('مين إنتي').answer, anyOf(contains('نافورة'), contains('أربع')));
     expect(fountain.find('كيفك').answer, contains('يا حلو'));
     for (final k in [husam, deer, fountain, lady, bedu]) {
       expect(k.persona, isNotEmpty);

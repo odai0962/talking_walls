@@ -37,11 +37,11 @@ FN(jint, frame)
 (JNIEnv *env, jobject, jlong h, jobject luma, jint w, jint ht, jint stride, jfloatArray k, jfloatArray turn, jfloatArray out) {
   auto *gray = static_cast<const uint8_t *>(env->GetDirectBufferAddress(luma));
   if (!gray || env->GetDirectBufferCapacity(luma) < static_cast<jlong>(stride) * (ht - 1) + w) return -1;
-  float K[4], T[9], O[14] = {0};
+  float K[4], T[9], O[15] = {0};
   env->GetFloatArrayRegion(k, 0, 4, K);
   if (turn) env->GetFloatArrayRegion(turn, 0, 9, T);
   const int r = wv_frame(reinterpret_cast<WV *>(h), gray, w, ht, stride, K, turn ? T : nullptr, O);
-  env->SetFloatArrayRegion(out, 0, 14, O);
+  env->SetFloatArrayRegion(out, 0, 15, O);
   return r;
 }
 

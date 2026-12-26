@@ -267,6 +267,20 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
         {
           plugin.sendWarning("ملف العمق \(relief.asset) مش مزبوط، الرسمة رح تضل مستوية")
         }
+        if let statue = wall.statue {
+          if let data = plugin.loadData(statue.views), made.add(wall: index, model: data) {
+            count += 1
+          } else {
+            plugin.sendWarning("\(statue.views) مش مزبوط، فالكاميرا ما رح تعرف \(wall.id)")
+          }
+          if let data = plugin.loadData(statue.asset) {
+            do {
+              try renderer.loadStatue(statue.asset, data: data)
+            } catch {
+              plugin.sendWarning("تحريك المجسّم مش شغّال على هاد الجهاز: \(error.localizedDescription)")
+            }
+          }
+        }
         for spec in wall.images {
           guard let image = plugin.loadImage(spec.asset),
             let cg = ArWallView.cgImage(image, maxDim: 1280, opaque: true)
@@ -346,6 +360,7 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
       let frame = session.currentFrame
     else { return }
     let now = frame.timestamp
+    let fresh = frame.timestamp != frameTime
     look(frame, tracker: tracker)
     reportTracking(plugin, tracker: tracker)
     report(frame, plugin: plugin, tracker: tracker)
@@ -356,13 +371,26 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
     if wall == nil || wall?.id != shown {
       shown = wall?.id
       animator.resetRelief()
+      renderer.statues?.forget()
     }
-    if let wall = wall { stand(wall, tracker.pose) }
+    if let wall = wall, wall.statue == nil { stand(wall, tracker.pose) }
     var shape: ReliefSpec? = nil
     if let relief = wall?.relief, renderer.hasRelief(relief.asset) { shape = relief }
     animator.update(now: now, state: state, relief: shape)
 
     let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
+    if let statue = wall?.statue {
+      var made: WallRenderer.Statue? = nil
+      if let statues = renderer.statues, statues.has(statue.asset) {
+        if fresh { statues.light(statue.asset, image: frame.capturedImage, lens: lens, pose: tracker.pose) }
+        let onScreen = projection(frame, orientation: orientation, viewport: view.bounds.size)
+        made = WallRenderer.Statue(
+          asset: statue.asset, projection: onScreen, pose: tracker.pose, acts: state.acts, serial: state.serial)
+      }
+      renderer.draw(
+        in: view, frame: frame, orientation: orientation, scene: nil, statue: made, animator: animator)
+      return
+    }
     var scene: WallRenderer.Scene? = nil
     if let wall = wall, animator.vis > 0.001 || animator.rise > 0 {
       let width = ArWallView.width(of: wall)
@@ -398,6 +426,11 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
       lastTurn = nil
     }
     let index = tracker.look(frame.capturedImage, lens: lens, turn: turn)
+    // العدسة زي ما الرسمة نفسها بتبيّنها: الصورة على شاشة انأخدت بعدسة تانية
+    if index >= 0, tracker.pose[14] > 0 {
+      lens[0] *= tracker.pose[14]
+      lens[1] *= tracker.pose[14]
+    }
     seen = trackerWalls.indices.contains(index) ? trackerWalls[index] : nil
   }
 
@@ -420,9 +453,16 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
       let isTracked = seen?.id == wall.id && !tracker.guessing
       if (tracked[wall.id] ?? false) != isTracked {
         tracked[wall.id] = isTracked
-        plugin.sendEvent(["type": "tracking", "wall": wall.id, "tracked": isTracked])
+        let who = isTracked ? facing(wall, tracker) : -1
+        plugin.sendEvent(["type": "tracking", "wall": wall.id, "tracked": isTracked, "facing": who])
       }
     }
+  }
+
+  /// أي وحدة من بنات المجسّم قدّام الكاميرا، أو -1.
+  private func facing(_ wall: WallSpec?, _ tracker: WallTracker) -> Int {
+    guard let statue = wall?.statue, let statues = renderer?.statues else { return -1 }
+    return statues.facing(statue.asset, pose: tracker.pose)
   }
 
   /// كل نص ثانية: شو الكاميرا شايفة، عشان الشاشة تعرف تساعد الشخص، وشاشة المطوّر تبيّن السبب.
@@ -438,6 +478,7 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
       "type": "status",
       "reason": reason,
       "wall": (seen?.id as Any?) ?? NSNull(),
+      "facing": facing(seen, tracker),
       "share": Double(tracker.pose[12]),
       "matches": Int(tracker.search[0]),
       "fits": Int(tracker.search[1]),

@@ -9,7 +9,10 @@ import 'package:path_provider/path_provider.dart';
 import '../config/wall_config.dart';
 import '../util/crash_guard.dart';
 import '../voice/local_voice.dart';
+import '../voice/studio.dart';
 import 'envelope.dart';
+import 'pcm.dart';
+import 'scene.dart';
 
 /// صوت جاهز للتشغيل مع علو صوته.
 class VoiceClip {
@@ -24,6 +27,9 @@ class VoiceClip {
 
   /// null يعني بنحسبه تقريبي بعد ما نعرف طول الصوت.
   Envelope? envelope;
+
+  /// بنات النافورة: مين بيحكي وشو بتعمل بكل لحظة. فاضي = متكلّم واحد.
+  List<SceneTurn> turns = const [];
 }
 
 class TtsUnavailable implements Exception {
@@ -92,7 +98,7 @@ class Tts {
   /// بيرجّع مسار ملف WAV. keep=true للجمل الثابتة (بتنحفظ)، false لردود أبو حسام.
   Future<String> synthesize(String text, VoiceSpec voice, {bool keep = true}) {
     final useLocal = voice.isLocal && localProblem == null;
-    final key = _hash('$text|${useLocal ? voice.localKey : voice.cacheKey}');
+    final key = useLocal ? lineKey(text, voice) : _hash('$text|${voice.cacheKey}');
     return _inflight.putIfAbsent(key, () async {
       try {
         _keepDir ??= Directory('${(await getApplicationSupportDirectory()).path}/tts');
@@ -100,6 +106,7 @@ class Tts {
         final dir = keep ? _keepDir! : _tempDir!;
         final path = '${dir.path}/tts_$key.wav';
         if (keep && await File(path).exists()) return path;
+        if (keep && voice.isLocal && await _ready(lineKey(text, voice), path)) return path;
         if (useLocal) {
           try {
             await local
@@ -108,7 +115,7 @@ class Tts {
                     pitch: voice.enginePitch,
                     rate: voice.engineRate,
                     bedouin: voice.bedouin)
-                .timeout(const Duration(seconds: 60));
+                .timeout(Duration(seconds: 60 + 30 * local.busy));
             lastVoice = voice.engine;
             return path;
           } catch (e) {
@@ -140,6 +147,32 @@ class Tts {
         }));
       }
     });
+  }
+
+  /// مجلد الجمل الجاهزة (tools/make_lines.dart): بتنحكى فوراً، بلا ما الموبايل يستنّى يعملها.
+  static const linesDir = 'assets/voice/lines/';
+
+  /// اسم ملف الجملة: إذا تغيّر النص أو الصوت بيتغيّر، وبيرجع التطبيق يعملها لحاله.
+  static String lineKey(String text, VoiceSpec voice) => _hash('$text|${voice.localKey}');
+
+  static Set<String>? _lines;
+
+  /// الجملة جاهزة جوّا التطبيق؟ بينسخها لـ [path].
+  Future<bool> _ready(String key, String path) async {
+    final asset = '$linesDir$key.wav';
+    try {
+      _lines ??= (await AssetManifest.loadFromAssetBundle(rootBundle)).listAssets().toSet();
+      if (!_lines!.contains(asset)) return false;
+      final data = await rootBundle.load(asset);
+      final part = File('$path.part');
+      await part.parent.create(recursive: true);
+      await part.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
+      await part.rename(path);
+      return true;
+    } catch (e) {
+      debugPrint('[walls] جملة جاهزة: $e');
+      return false;
+    }
   }
 
   static String _hash(String s) {
@@ -187,6 +220,62 @@ class LineResolver {
     if (keep) _fileEnvelopes[path] = env;
     return VoiceClip.file(path, env, text: text);
   }
+
+  final Map<String, VoiceClip> _scenes = {};
+  static const _letGo = 'assets/voice/let_go.wav', _hold = 'assets/voice/hold.wav';
+
+  /// جواب وحدة من البنات: بصوتها، وإيدها بتتحرك وهي بتحكي.
+  Future<VoiceClip> resolveReply(LineSpec line, VoiceSpec voice, int figure, {bool keep = true}) async {
+    final clip = await resolve(line, voice, keep: keep);
+    if (clip.filePath == null) return clip;
+    final out = clip.filePath!.replaceFirst(RegExp(r'\.wav$'), '_$figure.wav');
+    final (envelope, turns) = await compute(_makeScene, (
+      [([figure], Gesture.answer, [clip.filePath!])],
+      const <Uint8List>[],
+      out,
+    ));
+    return VoiceClip.file(out, envelope, text: line.text)..turns = turns;
+  }
+
+  /// كذا وحدة بيحكوا ورا بعض، وبالآخر كلهم مع بعض. [first]: مين بتبلّش.
+  Future<VoiceClip> resolveScene(List<FigureSpec> figures, LineSpec? together, int first) async {
+    final key = '$first|${figures.map((f) => '${f.line.text}|${f.voice.localKey}|${f.gesture.name}').join('|')}|${together?.text}|${tts.localProblem == null}';
+    final ready = _scenes[key];
+    if (ready != null && await File(ready.filePath!).exists()) return ready;
+    final paths = <(List<int>, Gesture, List<String>)>[];
+    for (var k = 0; k < figures.length; k++) {
+      final i = (first + k) % figures.length, f = figures[i];
+      paths.add(([i], f.gesture, [(await resolve(f.line, f.voice)).filePath!]));
+    }
+    if (together != null && !together.isEmpty) {
+      paths.add((
+        [for (var i = 0; i < figures.length; i++) i],
+        Gesture.push,
+        [for (final f in figures) (await resolve(together, f.voice)).filePath!],
+      ));
+    }
+    final metal = <Uint8List>[];
+    for (final a in const [_letGo, _hold]) {
+      try {
+        metal.add((await rootBundle.load(a)).buffer.asUint8List());
+      } catch (_) {} // بلا صوت الحديد عادي
+    }
+    final out = '${(await getTemporaryDirectory()).path}/scene_${Tts._hash(key)}.wav';
+    final (envelope, turns) = await compute(_makeScene, (paths, metal, out));
+    return _scenes[key] = VoiceClip.file(out, envelope, text: [for (final f in figures) f.line.text].join(' '))..turns = turns;
+  }
+}
+
+(Envelope, List<SceneTurn>) _makeScene((List<(List<int>, Gesture, List<String>)>, List<Uint8List>, String) job) {
+  final (paths, metal, out) = job;
+  Pcm read(Uint8List b) => Pcm.fromWav(b) ?? (throw StateError('ملف صوت مش مفهوم'));
+  final scene = Scene.build(
+    [for (final (who, act, files) in paths) ScenePart(who, act, [for (final f in files) read(File(f).readAsBytesSync())])],
+    letGo: metal.length == 2 ? read(metal[0]) : null,
+    hold: metal.length == 2 ? read(metal[1]) : null,
+  );
+  File(out).writeAsBytesSync(wav(scene.sound.samples, scene.sound.rate), flush: true);
+  return (scene.envelope, scene.turns);
 }
 
 /// النص [text] بياخد [total]: بهاي اللحظة [at] وصلنا لـ [word]؟ من قبلها بنص ثانية لبعدها بثانية ونص.
@@ -263,6 +352,13 @@ class VoicePlayer {
     final total = c?.envelope?.duration;
     if (c?.text == null || total == null || !isPlaying) return false;
     return mentions(c!.text!, word, total, _player.position);
+  }
+
+  /// بنات النافورة: مين عم بتحكي أو بتتحرك هلق (شوف actsAt).
+  List<double> get acts {
+    final c = _clip;
+    if (c == null || c.turns.isEmpty || _player.processingState == ProcessingState.completed) return const [];
+    return actsAt(c.turns, _player.position.inMicroseconds / 1e6, mouth);
   }
 
   Duration get pausedAt => _lastPosition;

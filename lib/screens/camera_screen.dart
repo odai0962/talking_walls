@@ -238,20 +238,7 @@ class _BottomPanel extends StatelessWidget {
           ),
           const SizedBox(height: 12),
         ],
-        if (visible && w.canChat && !c.micDenied && chatMode) ...[
-          _TalkButton(controller: c),
-          const SizedBox(height: 8),
-          Text(
-            cloud
-                ? 'خدمة السمع بالموبايل بتحوّل صوتك لنص، والنص بيروح لخدمة ذكاء اصطناعي. ما بنحفظ صوتك.'
-                : 'خدمة السمع بالموبايل بتحوّل صوتك لنص، والجواب بينعمل جوّا موبايلك. ما بنحفظ صوتك.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 12, shadows: const [
-              Shadow(blurRadius: 6, color: Colors.black),
-            ]),
-          ),
-          const SizedBox(height: 12),
-        ],
+        // اللي بيطلع وبيختفي بيضل فوق زر الحكي، فالزر ما بيتحرك من تحت إصبعك
         if (visible && c.mode == WallMode.storyDone) ...[
           FilledButton.icon(
             onPressed: c.replay,
@@ -260,10 +247,40 @@ class _BottomPanel extends StatelessWidget {
           ),
           const SizedBox(height: 12),
         ],
+        // على النافورة أربعة: مين اللي عم بتحكي
+        if (visible && c.speaker != null) ...[
+          Pill(c.speaker!, icon: Icons.record_voice_over),
+          const SizedBox(height: 12),
+        ],
+        if (visible && w.canChat && !c.micDenied && chatMode) ...[
+          _TalkButton(controller: c),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(16)),
+            child: Text(
+              cloud
+                  ? 'خدمة السمع بالموبايل بتحوّل صوتك لنص، والنص بيروح لخدمة ذكاء اصطناعي. ما بنحفظ صوتك.'
+                  : 'خدمة السمع بالموبايل بتحوّل صوتك لنص، والجواب بينعمل جوّا موبايلك. ما بنحفظ صوتك.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 12.5, height: 1.35),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+        // المايك مرفوض: الحيط بيضل يحكي، بس لازم يبيّن ليش ما في زر حكي
+        if (visible && w.canChat && c.micDenied && c.ears.denied) ...[
+          FilledButton.tonalIcon(
+            onPressed: c.openMicSettings,
+            icon: const Icon(Icons.mic_off),
+            label: const Text('بدك تحكي معي؟ اسمح للمايك'),
+          ),
+          const SizedBox(height: 12),
+        ],
         // FR-009 / BR-003: اسم الفنان مع حيطه
         if (visible)
           Pill(
-            w.artist.isEmpty ? w.name : '${w.name} · رسم ${w.artist}',
+            w.artist.isEmpty ? w.name : '${w.name} · ${w.statue == null ? 'رسم' : 'تصميم'} ${w.artist}',
             icon: Icons.brush,
           ),
       ],
@@ -285,7 +302,7 @@ class _TalkButton extends StatelessWidget {
     final label = listening
         ? 'عم بسمعك... فلّت لما تخلص'
         : thinking
-            ? '${c.active?.name ?? ''} بفكّر...'
+            ? 'لحظة... عم بجهّز الجواب'
             : 'اضغط واحكي';
     final color = listening
         ? WallsColors.listening

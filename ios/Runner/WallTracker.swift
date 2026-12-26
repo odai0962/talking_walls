@@ -7,8 +7,8 @@ import simd
 final class WallTracker {
   private let handle: OpaquePointer
 
-  /// [R|t] صف صف (الكاميرا من الحيط، وعرض الرسمة = 1)، وبعدهم قديش النقاط راكبة، والغلط بالبكسل.
-  private(set) var pose = [Float](repeating: 0, count: 14)
+  /// [R|t] صف صف (الكاميرا من الحيط، وعرض الرسمة = 1)، وبعدهم قديش النقاط راكبة، والغلط بالبكسل، وتصحيح العدسة.
+  private(set) var pose = [Float](repeating: 0, count: 15)
 
   /// آخر بحث: شبه، راكب، رقم الحيط الأقرب، الوقت بالميلي ثانية.
   private(set) var search = [Int32](repeating: 0, count: 4)

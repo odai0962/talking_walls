@@ -66,11 +66,18 @@ struct ReliefSpec {
   }
 }
 
+/// مجسّم مش رسمة: asset شكله ومفاصله، و views للتعرّف عليه من أي جهة.
+struct StatueSpec {
+  let asset: String
+  let views: String
+}
+
 struct WallSpec {
   let id: String
   let images: [RefImageSpec]
   let parts: [FacePartSpec]
   let relief: ReliefSpec?
+  let statue: StatueSpec?
 }
 
 /// حالة الوجه اللي بتبعتها Flutter، والرسّام بيقرأها كل فريم.
@@ -82,6 +89,10 @@ struct FaceValues {
   var mouth: Float = 0
   var thinking = false
   var glance = false
+  /// بنات النافورة: لكل وحدة شغّالة [مين، شو بتعمل، من قديش، طوله، بتحكي، فتحة التم].
+  var acts: [Float] = []
+  /// بيزيد مع كل رسالة، عشان الرسّام يعرف إنها جديدة.
+  var serial = 0
 }
 
 final class FaceState {
@@ -206,6 +217,8 @@ final class WallsNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       v.mouth = (args["mouth"] as? NSNumber)?.floatValue ?? 0
       v.thinking = (args["thinking"] as? NSNumber)?.boolValue ?? false
       v.glance = (args["glance"] as? NSNumber)?.boolValue ?? false
+      v.acts = (args["acts"] as? [Any] ?? []).map { Float(Self.number($0)) }
+      v.serial = face.values.serial + 1
       face.values = v
       result(nil)
     case "restartTracking":
@@ -247,7 +260,11 @@ final class WallsNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
           wind: Float(number(r["wind"])), front: Float(number(r["front"])), glance: Float(number(r["glance"])),
           post: (r["post"] as? [Any] ?? []).map { Float(number($0)) })
       }
-      return WallSpec(id: id, images: images, parts: parts, relief: relief)
+      var statue: StatueSpec? = nil
+      if let s = w["statue"] as? [String: Any], let asset = s["asset"] as? String, let views = s["views"] as? String {
+        statue = StatueSpec(asset: asset, views: views)
+      }
+      return WallSpec(id: id, images: images, parts: parts, relief: relief, statue: statue)
     }
   }
 

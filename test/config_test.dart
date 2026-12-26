@@ -1,7 +1,25 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:talking_walls/audio/voice.dart';
 import 'package:talking_walls/config/wall_config.dart';
+import 'package:talking_walls/controller/walls_controller.dart';
 
 void main() {
+  testWidgets('كل الجمل الثابتة جاهزة جوّا التطبيق', (tester) async {
+    final config = (await tester.runAsync(AppConfig.load))!;
+    final missing = [
+      for (final wall in config.walls)
+        for (final (line, voice) in fixedLines(wall))
+          if (line.audio == null && voice.isLocal)
+            if (!File('${Tts.linesDir}${Tts.lineKey(line.text!.trim(), voice)}.wav').existsSync()) line.text,
+    ];
+    expect(missing, isEmpty, reason: 'شغّل: flutter test tools/make_lines.dart');
+    // القصة، وكلام البنات بأصواتهم الأربعة
+    expect(fixedLines(config.wall('mannequin')!).length, 6);
+    expect(fixedLines(config.wall('fountain')!).length, 28);
+  });
+
   testWidgets('walls.json loads: only approved walls, faces and persona ready', (tester) async {
     final config = await tester.runAsync(AppConfig.load);
     expect(config, isNotNull);

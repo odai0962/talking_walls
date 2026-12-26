@@ -151,6 +151,8 @@ final class WallRenderer {
   private var textureCache: CVMetalTextureCache?
   private var meshes: [String: LoadedMesh] = [:]
   private var stickers: [String: MTLTexture] = [:]
+  /// بنات النافورة. فاضي = ما في مجسّم، أو الجهاز ما قدر عليه.
+  private(set) var statues: StatueRenderer?
 
   init(view: MTKView) throws {
     guard let device = view.device, let queue = device.makeCommandQueue() else {
@@ -282,9 +284,28 @@ final class WallRenderer {
     stickers[asset] = texture
   }
 
+  /// بينعمل بس إذا في حيط مجسّم. بيرمي خطأ إذا الجهاز ما قدر عليه.
+  func loadStatue(_ asset: String, data: Data) throws {
+    let made = try statues ?? StatueRenderer(device: device, format: .bgra8Unorm)
+    guard made.load(asset, data: data) else { throw WallRendererError.unavailable("\(asset) مش مزبوط") }
+    statues = made
+  }
+
+  /// مجسّم قدّام الكاميرا: مكانه، ومين شو بتعمل هلق.
+  struct Statue {
+    var asset: String
+    var projection: simd_float4x4
+    var pose: [Float]
+    var acts: [Float]
+    var serial: Int
+  }
+
   // MARK: الرسم
 
-  func draw(in view: MTKView, frame: ARFrame, orientation: UIInterfaceOrientation, scene: Scene?, animator: FaceAnimator) {
+  func draw(
+    in view: MTKView, frame: ARFrame, orientation: UIInterfaceOrientation, scene: Scene?, statue: Statue? = nil,
+    animator: FaceAnimator
+  ) {
     guard let cache = textureCache,
       let luma = WallRenderer.plane(0, .r8Unorm, frame.capturedImage, cache),
       let chroma = WallRenderer.plane(1, .rg8Unorm, frame.capturedImage, cache),
@@ -297,9 +318,18 @@ final class WallRenderer {
       _ = luma
       _ = chroma
     }
+    var ndcToUv = WallRenderer.ndcToUv(frame, orientation: orientation, viewport: view.bounds.size)
+    if let s = statue, let statues = statues,
+      statues.draw(
+        s.asset, into: drawable.texture, buffer: buffer, luma: y, chroma: c, ndcToUv: ndcToUv, projection: s.projection,
+        pose: s.pose, acts: s.acts, serial: s.serial, now: frame.timestamp)
+    {
+      buffer.present(drawable)
+      buffer.commit()
+      return
+    }
     guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
 
-    var ndcToUv = WallRenderer.ndcToUv(frame, orientation: orientation, viewport: view.bounds.size)
     let corners: [Float] = [-1, -1, 1, -1, -1, 1, 1, 1]
     encoder.setCullMode(.none)
     encoder.setRenderPipelineState(cameraPipeline)

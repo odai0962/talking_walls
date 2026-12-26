@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 
+import '../audio/scene.dart';
 import '../chat/knowledge.dart';
 import '../voice/local_voice.dart';
 
@@ -219,6 +220,30 @@ class RefImageSpec {
   final double widthMeters;
 }
 
+/// وحدة من بنات النافورة: اسمها، وصوتها، وشو بتحكي وبتعمل. ترتيبهم زي ترتيبهم بملف المجسّم.
+class FigureSpec {
+  const FigureSpec({required this.name, required this.voice, required this.line, this.gesture = Gesture.answer});
+
+  final String name;
+  final VoiceSpec voice;
+  final LineSpec line;
+  final Gesture gesture;
+}
+
+/// مجسّم (مش رسمة على حيط): الكاميرا بتعرفه من أي جهة، والبنات اللي عليه بيتحركوا.
+/// الملفين من tools/prepare_statue.py.
+class StatueSpec {
+  const StatueSpec({required this.asset, required this.views});
+
+  /// الشكل والمفاصل والألوان.
+  final String asset;
+
+  /// كيف شكله من كل جهة، للتعرّف.
+  final String views;
+
+  Map<String, Object?> toNative() => {'asset': asset, 'views': views};
+}
+
 class WallSpec {
   WallSpec({
     required this.id,
@@ -229,6 +254,9 @@ class WallSpec {
     required this.parts,
     required this.voice,
     this.relief,
+    this.statue,
+    this.figures = const [],
+    this.together,
     this.story,
     this.lines = const {},
     this.persona,
@@ -247,6 +275,17 @@ class WallSpec {
 
   /// إذا موجود، الرسمة بتطلع 3D من الحيط بدل ما تتحرك وهي مستوية.
   final ReliefSpec? relief;
+
+  final StatueSpec? statue;
+
+  /// إذا مش فاضي: القصة بيحكوها هدول بالدور، وبيبلّشوا من اللي قدّام الكاميرا.
+  final List<FigureSpec> figures;
+
+  /// وبالآخر بيحكوها كلهم مع بعض.
+  final LineSpec? together;
+
+  /// بتنعرف من الكاميرا (إلها صورة مرجع أو مجسّم).
+  bool get isSeen => images.isNotEmpty || statue != null;
 
   /// قصة الحيط (لحيطان القصة، ولحيط المحادثة لما المايك مرفوض).
   final LineSpec? story;
@@ -277,6 +316,7 @@ class WallSpec {
         ],
         'parts': [for (final p in parts) p.toNative()],
         'relief': relief?.toNative(),
+        'statue': statue?.toNative(),
       };
 }
 
@@ -521,7 +561,22 @@ class AppConfig {
       }
     }
 
+    StatueSpec? statue;
+    if (w['statue'] case final Map<String, dynamic> st) {
+      final asset = resolveAsset(st['file'] as String), views = resolveAsset(st['views'] as String);
+      if (exists(asset, '$id.statue') && exists(views, '$id.statue')) statue = StatueSpec(asset: asset, views: views);
+    }
+
     final voice = VoiceSpec.fromJson(w['voice'] as Map<String, dynamic>?, settings.voice);
+    final figures = <FigureSpec>[
+      for (final f in (w['figures'] as List? ?? const []).cast<Map<String, dynamic>>())
+        FigureSpec(
+          name: f['name'] as String? ?? '',
+          voice: VoiceSpec.fromJson(f['voice'] as Map<String, dynamic>?, voice),
+          line: LineSpec.fromJson(f)!,
+          gesture: gestureNamed(f['gesture'] as String?),
+        ),
+    ];
     final name = w['name'] as String? ?? id;
     final artist = w['artist'] as String? ?? '';
 
@@ -567,6 +622,9 @@ class AppConfig {
       images: images,
       parts: parts,
       relief: relief,
+      statue: statue,
+      figures: figures,
+      together: LineSpec.fromJson(w['together']),
       voice: voice,
       story: story,
       lines: lines,

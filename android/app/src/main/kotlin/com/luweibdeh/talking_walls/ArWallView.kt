@@ -201,10 +201,12 @@ class ArWallView(
     private var viewH = 1
     private var rotation = Surface.ROTATION_0
     private var reliefReady = false
+    private var statueReady = false
 
     private val picture = CameraPicture()
     private val quads = QuadRenderer()
     private val relief = ReliefRenderer()
+    private val statues = StatueRenderer()
     private val textures = HashMap<String, Int>()
     private val tracked = HashMap<String, Boolean>()
     private val orderedParts = HashMap<String, List<FacePart>>()
@@ -261,6 +263,14 @@ class ArWallView(
                 return@Thread
             }
             for ((index, wall) in walls.withIndex()) {
+                wall.statue?.let { statue ->
+                    val data = plugin.loadAssetBytes(statue.views)
+                    if (data != null && made.add(index, data)) {
+                        count++
+                    } else {
+                        plugin.sendWarning("${statue.views} مش مزبوط، فالكاميرا ما رح تعرف ${wall.id}")
+                    }
+                }
                 for (ref in wall.images) {
                     val bmp = plugin.loadAssetBitmap(ref.asset, 1280) ?: continue
                     if (made.add(index, bmp)) {
@@ -347,6 +357,16 @@ class ArWallView(
                 }
             }
         }
+        statueReady = false
+        if (plugin.walls.any { it.statue != null }) {
+            try {
+                statues.create(plugin::loadAssetBytes)
+                for (wall in plugin.walls) wall.statue?.let { statues.load(it.asset, plugin::loadAssetBytes) }
+                statueReady = true
+            } catch (e: Exception) {
+                plugin.sendWarning("تحريك المجسّم مش شغّال على هاد الموبايل: ${e.message}")
+            }
+        }
         for (wall in plugin.walls) for (part in wall.parts) if (!part.isWarp) textureFor(part.asset)
     }
 
@@ -387,7 +407,9 @@ class ArWallView(
             val now = seen === wall && !t.guessing
             if ((tracked[wall.id] ?: false) != now) {
                 tracked[wall.id] = now
-                plugin.sendEvent(mapOf("type" to "tracking", "wall" to wall.id, "tracked" to now))
+                plugin.sendEvent(
+                    mapOf("type" to "tracking", "wall" to wall.id, "tracked" to now, "facing" to if (now) facing(wall, t) else -1),
+                )
             }
         }
 
@@ -397,13 +419,36 @@ class ArWallView(
         if (wall == null || wall.id != shown) {
             shown = wall?.id
             animator.resetRelief()
+            statues.forget()
         }
-        if (wall != null) stand(wall, t.pose)
+        if (wall != null && wall.statue == null) stand(wall, t.pose)
         animator.update(nowMs, plugin.face, wall?.let { shapeOf(it) })
         if (wall == null) return
+        if (wall.statue != null) {
+            if (statueReady && statues.has(wall.statue.asset)) drawStatue(wall.statue, t.pose, nowMs, fresh)
+            return
+        }
         if (animator.vis <= 0.001f && animator.rise <= 0f) return
         drawFace(wall, t.pose)
     }
+
+    private fun drawStatue(statue: StatueSpec, pose: FloatArray, nowMs: Long, fresh: Boolean) {
+        val gray = picture.gray ?: return
+        if (fresh) statues.light(statue.asset, gray, picture.width, picture.height, tracker?.lens ?: camera.lens, pose)
+        toScreen()
+        try {
+            statues.draw(statue.asset, picture, pose, proj, plugin.face.acts, nowMs / 1000.0, viewW, viewH)
+        } catch (e: Exception) {
+            statueReady = false
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, viewW, viewH)
+            plugin.sendWarning("تحريك المجسّم وقف: ${e.message}")
+        }
+    }
+
+    /** أي وحدة من بنات المجسّم قدّام الكاميرا، أو -1. */
+    private fun facing(wall: WallSpec?, t: WallTracker): Int =
+        wall?.statue?.takeIf { statueReady }?.let { statues.facing(it.asset, t.pose) } ?: -1
 
     /** صورة الكاميرا للمتعرّف. */
     private fun look(t: WallTracker) {
@@ -440,6 +485,7 @@ class ArWallView(
                 "fits" to t.search[1],
                 "near" to trackerWalls.getOrNull(t.search[2])?.id,
                 "ms" to t.search[3],
+                "facing" to facing(seen, t),
             ),
         )
     }
@@ -467,10 +513,16 @@ class ArWallView(
         anchor[7] = 0f
         anchor[11] = 0f
         anchor[15] = 1f
+        toScreen()
+        Matrix.multiplyMM(wallMvp, 0, proj, 0, anchor, 0)
+    }
+
+    /** proj: من محاور الكاميرا للشاشة، بنفس القصّة اللي معروضة فيها صورة الكاميرا. */
+    private fun toScreen() {
         // من بكسلات صورة الكاميرا للشاشة، بنفس القصّة اللي معروضة فيها
         val near = 0.05f
         val far = 300f
-        val lens = camera.lens
+        val lens = tracker?.lens ?: camera.lens
         for (row in 0..1) {
             val u = picture.uvToNdc[3 * row] / picture.width
             val v = picture.uvToNdc[3 * row + 1] / picture.height
@@ -487,7 +539,6 @@ class ArWallView(
         proj[7] = 0f
         proj[11] = 1f
         proj[15] = 0f
-        Matrix.multiplyMM(wallMvp, 0, proj, 0, anchor, 0)
     }
 
     /** شكل الحيط الـ 3D إذا الموبايل بيقدر يرسمه، وإلا null (بترجع الرسمة المستوية). */

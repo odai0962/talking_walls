@@ -29,12 +29,39 @@ enum WallMode {
 /// الجمل الجاهزة لأبو حسام إذا ما انكتبت بملف الإعدادات.
 const Map<String, String> defaultChatLines = {
   'greeting': 'أهلين يا عمي، نوّرت الحارة! اضغط على الزر واحكيلي شو بدك تعرف.',
-  'offline': 'النت مقطوع يا عمي، ما بقدر أسمعك هلق. جرّب بعد شوي.',
+  'offline': 'ما في نت هلق يا عمي، فما بقدر أسمعك. جرّب بعد شوي.',
   'didntHear': 'ما سمعت إشي يا عمي. ضلّك ضاغط على الزر وإنت بتحكي.',
   'notClear': 'ما سمعت منيح، الدنيا عجقة. عيدها كمان مرة يا عمي.',
-  'slow': 'النت تقيل اليوم يا عمي، اسألني كمان مرة.',
+  'slow': 'الشبكة ضعيفة اليوم يا عمي، اسألني كمان مرة.',
   'confused': 'سامحني يا عمي، ما فهمت عليك. احكيها بطريقة ثانية.',
 };
+
+/// الجمل الجاهزة مكتوبة بلسان أبو حسام، وكل حيط بيحط كلمته بدل "يا عمي".
+LineSpec chatLine(WallSpec wall, String key) {
+  final own = wall.lines[key];
+  if (own != null) return own;
+  final word = wall.knowledge?.vocative ?? '';
+  final text = defaultChatLines[key] ?? '';
+  return LineSpec(text: word.isEmpty ? text : text.replaceAll('يا عمي', word));
+}
+
+/// كل الجمل اللي ما بتتغيّر، ومين بيحكيها: القصص، وكلام البنات، و"ما سمعت إشي"...
+/// بيستخدمها التجهيز بأول التطبيق، و tools/make_lines.dart.
+List<(LineSpec, VoiceSpec)> fixedLines(WallSpec wall) {
+  final voices = wall.figures.isEmpty ? [wall.voice] : [for (final f in wall.figures) f.voice];
+  final story = wall.story, together = wall.together;
+  return [
+    for (final f in wall.figures) (f.line, f.voice),
+    if (together != null && !together.isEmpty)
+      for (final v in voices) (together, v),
+    if (wall.figures.isEmpty && story != null && !story.isEmpty) (story, wall.voice),
+    if (wall.type == WallType.chat || wall.canChat)
+      for (final v in voices)
+        for (final key in defaultChatLines.keys)
+          // بيسلّم بس اللي بيبلّش بالسلام، مش بقصة
+          if (key != 'greeting' || wall.type == WallType.chat) (chatLine(wall, key), v),
+  ];
+}
 
 class WallSession {
   WallSession(this.wall);
@@ -104,6 +131,12 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   final List<String> log = [];
 
   WallSpec? get active => config.wall(activeId);
+
+  /// بنات النافورة: مين قدّام الكاميرا هلق (هي اللي بتبلّش، وهي اللي بترد).
+  int facing = 0;
+
+  /// اسم اللي عم بتحكي هلق (بس للي عليه أكتر من وحدة).
+  String? speaker;
   Set<String> get trackedWalls => Set.unmodifiable(_tracked);
 
   bool get canTalk =>
@@ -224,21 +257,37 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       _log('خدمة الصوت: $e');
     }
     for (final wall in config.walls) {
-      final items = <LineSpec>[
-        if (wall.story != null && !wall.story!.isEmpty) wall.story!,
-        if (wall.type == WallType.chat || wall.canChat)
-          for (final key in defaultChatLines.keys) _line(wall, key),
-      ];
-      for (final line in items) {
+      if (wall.figures.isNotEmpty) {
         try {
-          await lines.resolve(line, wall.voice);
+          await lines.resolveScene(wall.figures, wall.together, facing % wall.figures.length);
+        } catch (e) {
+          _log('تجهيز صوت ${wall.name}: $e');
+          continue;
+        }
+      }
+      for (final (line, voice) in fixedLines(wall)) {
+        try {
+          await lines.resolve(line, voice);
         } catch (e) {
           _log('تجهيز صوت ${wall.name}: $e');
           break;
         }
       }
     }
-    if (tts.lastVoice != null) _log('صوت الموبايل: ${tts.lastVoice}');
+    // الجمل الثابتة جاهزة من قبل، فالمحرّك بينفتح هون: أول جواب ما بيستنّاه
+    final engines = {
+      for (final wall in config.walls)
+        if (wall.canChat && wall.voice.isLocal) wall.voice.engine,
+    };
+    for (final engine in engines) {
+      try {
+        final sw = Stopwatch()..start();
+        await tts.local.prepare(engine);
+        _log('الصوت $engine جاهز (${sw.elapsedMilliseconds} ms)');
+      } catch (e) {
+        _log('الصوت $engine: $e');
+      }
+    }
   }
 
   @override
@@ -247,7 +296,21 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _pauseEverything();
       notifyListeners();
+    } else if (state == AppLifecycleState.resumed && _askedSettings) {
+      // رجع من الإعدادات، ويمكن سمح للمايك: زر الحكي بيرجع، وأول كبسة بتتأكد
+      _askedSettings = false;
+      micDenied = false;
+      ears.askAgain();
+      notifyListeners();
     }
+  }
+
+  bool _askedSettings = false;
+
+  /// المايك مرفوض، والمستخدم غيّر رأيه.
+  Future<void> openMicSettings() {
+    _askedSettings = true;
+    return ArBridge.openSettings();
   }
 
   void _pauseEverything() {
@@ -304,6 +367,10 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     } else if (activeId != null) {
       mouth = _sessions[activeId]?.player.mouth ?? 0;
     }
+    final acts = _silentEnv == null && activeId != null && faceVisible
+        ? _sessions[activeId]?.player.acts ?? const <double>[]
+        : const <double>[];
+    _tellSpeaker(wall, acts);
     final word = activeId == null ? null : wall?.relief?.glanceWord;
     ArBridge.setFace(
       wall: activeId,
@@ -313,12 +380,25 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       mouth: mouth,
       thinking: mode == WallMode.thinking,
       glance: word != null && (_sessions[activeId]?.player.isSaying(word) ?? false),
+      acts: acts,
     ).catchError((Object _) {});
+  }
+
+  void _tellSpeaker(WallSpec? wall, List<double> acts) {
+    String? who;
+    final talking = [for (var i = 0; i + 5 < acts.length; i += 6) if (acts[i + 4] > 0) acts[i].toInt()];
+    if (wall != null && talking.isNotEmpty && talking.first < wall.figures.length) {
+      who = talking.length == 1 ? wall.figures[talking.first].name : 'كلنا سوا';
+    }
+    if (who == speaker) return;
+    speaker = who;
+    notifyListeners();
   }
 
   // ------------------------------------------------------------ أحداث الـ AR
 
   void _onEvent(Map<String, dynamic> e) {
+    if (e['facing'] case final num f when f >= 0) facing = f.toInt();
     switch (e['type']) {
       case 'tracking':
         _onTracking(e['wall'] as String, e['tracked'] == true);
@@ -360,7 +440,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       _lookingSince ??= DateTime.now();
     }
     final waited = _lookingSince == null ? Duration.zero : DateTime.now().difference(_lookingSince!);
-    final names = [for (final w in config.walls) if (w.images.isNotEmpty) w.name];
+    final names = [for (final w in config.walls) if (w.isSeen) w.name];
     final help = searching ? helpFor(waited, e['reason'] as String?, fits, names) : null;
     if (help != arHelp || devOverlay) {
       arHelp = help;
@@ -477,14 +557,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
 
   // ------------------------------------------------------------ الحكي
 
-  /// الجمل الجاهزة مكتوبة بلسان أبو حسام، وكل حيط بيحط كلمته بدل "يا عمي".
-  LineSpec _line(WallSpec wall, String key) {
-    final own = wall.lines[key];
-    if (own != null) return own;
-    final word = wall.knowledge?.vocative ?? '';
-    final text = defaultChatLines[key] ?? '';
-    return LineSpec(text: word.isEmpty ? text : text.replaceAll('يا عمي', word));
-  }
+  static LineSpec _line(WallSpec wall, String key) => chatLine(wall, key);
 
   Future<void> _startWall(WallSpec wall, WallSession s) async {
     final gen = _gen;
@@ -546,8 +619,17 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     }
     final VoiceClip clip;
+    final figures = s.wall.figures;
     try {
-      clip = await lines.resolve(line, s.wall.voice, keep: keep);
+      if (figures.isEmpty) {
+        clip = await lines.resolve(line, s.wall.voice, keep: keep);
+      } else if (isStory) {
+        // بنات النافورة: اللي قدّام الكاميرا بتبلّش، واللي جنبها بعدها
+        clip = await lines.resolveScene(figures, s.wall.together, facing % figures.length);
+      } else {
+        final i = facing % figures.length;
+        clip = await lines.resolveReply(line, figures[i].voice, i, keep: keep);
+      }
     } catch (e) {
       if (gen != _gen) return;
       _log('صوت: $e');

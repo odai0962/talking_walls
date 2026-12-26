@@ -16,6 +16,8 @@
 		A1B2C3D40000000000000004 /* ArWallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000003 /* ArWallView.swift */; };
 		A1B2C3D4000000000000000C /* WallTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000000000000000B /* WallTracker.swift */; };
 		A1B2C3D4000000000000000E /* wallvision.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000000000000000D /* wallvision.cpp */; settings = {COMPILER_FLAGS = "-O3 -std=c++17 -fno-math-errno -funsafe-math-optimizations"; }; };
+		A1B2C3D40000000000000012 /* statue.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000011 /* statue.cpp */; settings = {COMPILER_FLAGS = "-O3 -std=c++17 -fno-math-errno -funsafe-math-optimizations"; }; };
+		A1B2C3D40000000000000014 /* StatueRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000013 /* StatueRenderer.swift */; };
 		A1B2C3D40000000000000008 /* WallRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000007 /* WallRenderer.swift */; };
 		A1B2C3D4000000000000000A /* WallShaders.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000009 /* WallShaders.swift */; };
 		A1B2C3D40000000000000006 /* TtsSynth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000000000005 /* TtsSynth.swift */; };
@@ -62,6 +64,9 @@
 		A1B2C3D4000000000000000B /* WallTracker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallTracker.swift; sourceTree = "<group>"; };
 		A1B2C3D4000000000000000D /* wallvision.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = wallvision.cpp; path = ../../native/wallvision/wallvision.cpp; sourceTree = "<group>"; };
 		A1B2C3D4000000000000000F /* wallvision.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = wallvision.h; path = ../../native/wallvision/wallvision.h; sourceTree = "<group>"; };
+		A1B2C3D40000000000000011 /* statue.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = statue.cpp; path = ../../native/statue/statue.cpp; sourceTree = "<group>"; };
+		A1B2C3D40000000000000010 /* statue.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = statue.h; path = ../../native/statue/statue.h; sourceTree = "<group>"; };
+		A1B2C3D40000000000000013 /* StatueRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatueRenderer.swift; sourceTree = "<group>"; };
 		A1B2C3D40000000000000007 /* WallRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallRenderer.swift; sourceTree = "<group>"; };
 		A1B2C3D40000000000000009 /* WallShaders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallShaders.swift; sourceTree = "<group>"; };
 		A1B2C3D40000000000000005 /* TtsSynth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TtsSynth.swift; sourceTree = "<group>"; };
@@ -143,6 +148,9 @@
 				A1B2C3D4000000000000000B /* WallTracker.swift */,
 				A1B2C3D4000000000000000D /* wallvision.cpp */,
 				A1B2C3D4000000000000000F /* wallvision.h */,
+				A1B2C3D40000000000000011 /* statue.cpp */,
+				A1B2C3D40000000000000010 /* statue.h */,
+				A1B2C3D40000000000000013 /* StatueRenderer.swift */,
 				A1B2C3D40000000000000007 /* WallRenderer.swift */,
 				A1B2C3D40000000000000009 /* WallShaders.swift */,
 				A1B2C3D40000000000000005 /* TtsSynth.swift */,
@@ -311,6 +319,8 @@
 				A1B2C3D40000000000000004 /* ArWallView.swift in Sources */,
 				A1B2C3D4000000000000000C /* WallTracker.swift in Sources */,
 				A1B2C3D4000000000000000E /* wallvision.cpp in Sources */,
+				A1B2C3D40000000000000012 /* statue.cpp in Sources */,
+				A1B2C3D40000000000000014 /* StatueRenderer.swift in Sources */,
 				A1B2C3D40000000000000008 /* WallRenderer.swift in Sources */,
 				A1B2C3D4000000000000000A /* WallShaders.swift in Sources */,
 				A1B2C3D40000000000000006 /* TtsSynth.swift in Sources */,
