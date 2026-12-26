@@ -10,7 +10,8 @@ import kotlin.math.sin
 /**
  * شكل الرسمة الـ 3D من ملف ‎.relief (بيطلع من tools/prepare_wall.py، والصيغة
  * مكتوبة فيه). بيتحوّل لشبكة: كل نقطة فيها مكانها، ارتفاعها، وزن الراس، الظل،
- * الضو، ومن وين بناخد لون الحيط اللي وراها.
+ * الضو، ومن وين بناخد لون الحيط اللي وراها. و‎TWR2 فيه كمان من وين الرسمة بتاخد
+ * لونها مكان الأسلاك اللي قدّامها.
  */
 internal class ReliefMesh private constructor(
     val vertices: ByteBuffer,
@@ -21,7 +22,7 @@ internal class ReliefMesh private constructor(
     val maskH: Int,
 ) {
     companion object {
-        const val FLOATS = 8
+        const val FLOATS = 11
 
         /** رسمة مستوية: مربّع واحد بلا عمق (عيونها وتمها بس بيتحركوا). */
         fun flat(): ReliefMesh {
@@ -42,31 +43,39 @@ internal class ReliefMesh private constructor(
 
         fun parse(bytes: ByteArray): ReliefMesh {
             val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            require(bytes.size > 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "TWR1") { "ملف العمق مش مزبوط" }
+            val kind = if (bytes.size > 12) String(bytes, 0, 4, Charsets.US_ASCII) else ""
+            require(kind == "TWR1" || kind == "TWR2") { "ملف العمق مش مزبوط" }
+            val mends = kind == "TWR2"
             val nx = b.getShort(4).toInt() and 0xffff
             val ny = b.getShort(6).toInt() and 0xffff
             val mw = b.getShort(8).toInt() and 0xffff
             val mh = b.getShort(10).toInt() and 0xffff
             val n = nx * ny
-            require(nx > 1 && ny > 1 && n < 65536 && bytes.size == 12 + 9 * n + mw * mh) { "حجم ملف العمق غلط" }
+            require(nx > 1 && ny > 1 && n < 65536 && bytes.size == 12 + (if (mends) 14 else 9) * n + mw * mh) { "حجم ملف العمق غلط" }
             val depth = 12
             val fillU = depth + 2 * n
             val fillV = fillU + 2 * n
             val head = fillV + 2 * n
             val shadow = head + n
             val light = shadow + n
-            val mask = light + n
+            val mendU = light + n
+            val mendV = mendU + 2 * n
+            val mend = mendV + 2 * n
+            val mask = if (mends) mend + n else mendU
 
             val v = ByteBuffer.allocateDirect(n * FLOATS * 4).order(ByteOrder.nativeOrder())
             for (i in 0 until n) {
                 v.putFloat((i % nx) / (nx - 1f))
                 v.putFloat((i / nx) / (ny - 1f))
+                v.putFloat(if (mends) (bytes[mend + i].toInt() and 0xff) / 255f else 0f)
                 v.putFloat((b.getShort(depth + 2 * i).toInt() and 0xffff) / 65535f)
                 v.putFloat((bytes[head + i].toInt() and 0xff) / 255f)
                 v.putFloat((bytes[shadow + i].toInt() and 0xff) / 255f)
                 v.putFloat(bytes[light + i] / 127f)
                 v.putFloat(b.getShort(fillU + 2 * i) / 65535f)
                 v.putFloat(b.getShort(fillV + 2 * i) / 65535f)
+                v.putFloat(if (mends) b.getShort(mendU + 2 * i) / 65535f else 0f)
+                v.putFloat(if (mends) b.getShort(mendV + 2 * i) / 65535f else 0f)
             }
             v.position(0)
 
@@ -243,9 +252,9 @@ internal class ReliefRenderer {
         val stride = ReliefMesh.FLOATS * 4
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, m.vbo)
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, m.ibo)
-        GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, stride, 0)
-        GLES20.glVertexAttribPointer(1, 4, GLES20.GL_FLOAT, false, stride, 8)
-        GLES20.glVertexAttribPointer(2, 2, GLES20.GL_FLOAT, false, stride, 24)
+        GLES20.glVertexAttribPointer(0, 3, GLES20.GL_FLOAT, false, stride, 0)
+        GLES20.glVertexAttribPointer(1, 4, GLES20.GL_FLOAT, false, stride, 12)
+        GLES20.glVertexAttribPointer(2, 4, GLES20.GL_FLOAT, false, stride, 28)
         for (i in 0..2) GLES20.glEnableVertexAttribArray(i)
 
         GLES20.glDisable(GLES20.GL_CULL_FACE)

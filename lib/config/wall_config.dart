@@ -11,6 +11,9 @@ import '../voice/local_voice.dart';
 const String wallsDir = 'assets/walls/';
 const String faceDir = 'assets/face/';
 const String brainDir = 'assets/brain/';
+/// تسجيل ناس حقيقيين: `<id>.txt` بنفس شكل ملفات assets/brain، وقبل كل جواب اسم ملف صوته.
+/// ما بينرفع على GitHub، فإذا مش موجود الحيط بيشتغل عادي بلاه (شوف README تبع المجلد).
+const String realDir = 'assets/voice/real/';
 const String configPath = '${wallsDir}walls.json';
 
 enum WallType { story, chat }
@@ -26,7 +29,12 @@ class VoiceSpec {
     this.enginePitch = 1,
     this.engineRate = 1,
     this.bedouin = false,
+    this.said,
   });
+
+  /// `"said": "lady"`: صوت كل جمله المكتوبة مسجّلة من قبل (tools/voices، والملفات بـ assets/voice/said/).
+  /// المحرّك (engine) بيضل للكلام الجديد بس، اللي النموذج بيألّفه.
+  final String? said;
 
   /// الصوت المحلي: kareem (رجّال)، nabra (بنت)، أو phone (صوت الموبايل بس).
   final String engine;
@@ -54,6 +62,7 @@ class VoiceSpec {
       enginePitch: (local['pitch'] as num?)?.toDouble() ?? b.enginePitch,
       engineRate: (local['rate'] as num?)?.toDouble() ?? b.engineRate,
       bedouin: local['dialect'] == null ? b.bedouin : local['dialect'] == 'bedouin',
+      said: j['said'] as String? ?? b.said,
       language: j['language'] as String? ?? b.language,
       voices: (j['voices'] as List?)?.cast<String>() ?? b.voices,
       pitch: (j['pitch'] as num?)?.toDouble() ?? b.pitch,
@@ -261,6 +270,7 @@ class WallSpec {
     this.lines = const {},
     this.persona,
     this.knowledge,
+    this.real = const {},
     this.manualTrigger = false,
     this.restoreSeconds = 0,
   });
@@ -300,6 +310,9 @@ class WallSpec {
   final Knowledge? knowledge;
 
   bool get canChat => knowledge != null;
+
+  /// الجمل اللي إلها تسجيل حقيقي (النص ← ملف الصوت)، من [realDir].
+  final Map<String, String> real;
 
   /// زر مخفي بيشغّل صوت هاد الحيط بدون تعرّف (حل احتياطي للنافورة).
   final bool manualTrigger;
@@ -359,7 +372,7 @@ class AppSettings {
     this.lostGraceSeconds = 2,
     this.replyTimeoutSeconds = 10,
     this.chatHistoryTurns = 4,
-    this.brain = 'local',
+    this.brain = 'written',
     this.localBrain = const BrainSpec(),
     this.claudeModel = 'claude-opus-5-5',
     this.claudeEffort = 'low',
@@ -368,8 +381,12 @@ class AppSettings {
     this.voice = const VoiceSpec(),
   });
 
-  /// local = النموذج المجاني جوّا الموبايل، claude = خدمة Claude (بدها مفتاح وبتكلّف).
+  /// written = الأجوبة المكتوبة وبس، وكلها مسجّلة بصوت الحيط. local = وكمان النموذج المجاني جوّا
+  /// الموبايل. claude = خدمة Claude (بدها مفتاح وبتكلّف). آخر اتنين جوابهم الجديد بيطلع بصوت آلي.
   final String brain;
+
+  /// الحيط ممكن يحكي جملة مش مسجّلة؟
+  bool get freeTalk => brain != 'written';
   final BrainSpec localBrain;
 
   /// OQ-006: قديش بنستنى قبل ما نوقف الصوت لما الرسمة تطلع من الكادر.
@@ -422,7 +439,7 @@ class AppConfig {
     return null;
   }
 
-  static Future<AppConfig> load() async {
+  static Future<AppConfig> load({bool real = true}) async {
     final problems = <String>[];
     final raw = jsonDecode(await rootBundle.loadString(configPath)) as Map<String, dynamic>;
     final settings = AppSettings.fromJson(raw['settings'] as Map<String, dynamic>?);
@@ -450,7 +467,7 @@ class AppConfig {
         continue;
       }
       try {
-        final wall = await _parseWall(w, settings, exists, problems);
+        final wall = await _parseWall(w, settings, exists, real ? available : const {}, problems);
         if (wall != null) walls.add(wall);
       } catch (e) {
         problems.add('$id: خطأ بالإعدادات: $e');
@@ -463,6 +480,7 @@ class AppConfig {
     Map<String, dynamic> w,
     AppSettings settings,
     bool Function(String, String) exists,
+    Set<String> available,
     List<String> problems,
   ) async {
     final id = w['id'] as String;
@@ -586,7 +604,27 @@ class AppConfig {
       final l = LineSpec.fromJson(e.value);
       if (l != null && !l.isEmpty) lines[e.key] = l;
     }
-    final story = LineSpec.fromJson(w['story']);
+    var story = LineSpec.fromJson(w['story']);
+    final real = <String, String>{};
+    var realBrain = '';
+    if (available.contains('$realDir$id.txt')) {
+      realBrain = (await rootBundle.loadString('$realDir$id.txt')).replaceAllMapped(
+        RegExp(r'^(\S+):\s*\[([^\]]+)\]\s*(.+?)\s*$', multiLine: true),
+        (m) {
+          final key = m[1]!, asset = '$realDir${m[2]}', text = m[3]!;
+          if (!exists(asset, '$id.real')) return '';
+          if (key == 'story') {
+            story = LineSpec(text: text, audio: asset);
+          } else if (key == 'ج') {
+            real[text] = asset;
+            return 'ج: $text';
+          } else {
+            lines[key] = LineSpec(text: text, audio: asset);
+          }
+          return '';
+        },
+      );
+    }
     for (final l in [story, ...lines.values]) {
       if (l?.audio != null) exists(l!.audio!, id);
     }
@@ -609,6 +647,7 @@ class AppConfig {
       knowledge = Knowledge.parse(
         await rootBundle.loadString('$brainDir$brain'),
         await rootBundle.loadString('${brainDir}common.txt'),
+        real: realBrain,
         name: name,
         artist: artist,
       );
@@ -630,6 +669,7 @@ class AppConfig {
       lines: lines,
       persona: persona ?? knowledge?.persona,
       knowledge: knowledge,
+      real: real,
       manualTrigger: manualTrigger,
       restoreSeconds: ((face['restore'] as Map<String, dynamic>?)?['seconds'] as num?)?.toDouble() ?? 3,
     );

@@ -39,8 +39,8 @@ class TtsUnavailable implements Exception {
   String toString() => message;
 }
 
-/// تحويل نص لصوت: أول إشي الصوت المجاني جوّا التطبيق (LocalVoice)، وإذا ما زبط
-/// بنرجع لخدمة الموبايل (الكود الأصلي بـ TtsSynth).
+/// تحويل نص لصوت: أول إشي الجملة المسجّلة من قبل (assets/voice/said)، وإذا الكلام جديد
+/// الصوت المجاني جوّا التطبيق (LocalVoice)، وإذا ما زبط خدمة الموبايل (الكود الأصلي بـ TtsSynth).
 /// الجمل الثابتة بتنحفظ على الموبايل، فبتشتغل بعدين حتى بدون نت.
 class Tts {
   static const _channel = MethodChannel('talking_walls/tts');
@@ -98,15 +98,16 @@ class Tts {
   /// بيرجّع مسار ملف WAV. keep=true للجمل الثابتة (بتنحفظ)، false لردود أبو حسام.
   Future<String> synthesize(String text, VoiceSpec voice, {bool keep = true}) {
     final useLocal = voice.isLocal && localProblem == null;
-    final key = useLocal ? lineKey(text, voice) : _hash('$text|${voice.cacheKey}');
+    final key = voice.said != null ? '${voice.said}|$useLocal|$text' : useLocal ? lineKey(text, voice) : _hash('$text|${voice.cacheKey}');
     return _inflight.putIfAbsent(key, () async {
       try {
         _keepDir ??= Directory('${(await getApplicationSupportDirectory()).path}/tts');
         _tempDir ??= await getTemporaryDirectory();
+        final recorded = await _recorded(text, voice);
+        if (recorded != null) return recorded;
         final dir = keep ? _keepDir! : _tempDir!;
-        final path = '${dir.path}/tts_$key.wav';
+        final path = '${dir.path}/tts_${useLocal ? lineKey(text, voice) : _hash('$text|${voice.cacheKey}')}.wav';
         if (keep && await File(path).exists()) return path;
-        if (keep && voice.isLocal && await _ready(lineKey(text, voice), path)) return path;
         if (useLocal) {
           try {
             await local
@@ -149,41 +150,60 @@ class Tts {
     });
   }
 
-  /// مجلد الجمل الجاهزة (tools/make_lines.dart): بتنحكى فوراً، بلا ما الموبايل يستنّى يعملها.
-  static const linesDir = 'assets/voice/lines/';
+  /// الجمل المسجّلة من قبل: أصوات معمولة على الكمبيوتر (tools/voices).
+  static const saidDir = 'assets/voice/said/';
 
-  /// اسم ملف الجملة: إذا تغيّر النص أو الصوت بيتغيّر، وبيرجع التطبيق يعملها لحاله.
+  /// الجمل المعمولة بصوت إنسان حقيقي (بموافقته): بالمجلد الخاص، وما بترفع على GitHub.
+  static const privateVoices = {'husam'};
+
+  static String saidAsset(String text, String said) =>
+      '${privateVoices.contains(said) ? realDir : saidDir}${saidKey(text, said)}.wav';
+
+  static String saidKey(String text, String said) => _hash('$text|$said');
+
+  Future<String?> _recorded(String text, VoiceSpec voice) async {
+    if (voice.said == null) return null;
+    final asset = saidAsset(text, voice.said!);
+    try {
+      _lines ??= (await AssetManifest.loadFromAssetBundle(rootBundle)).listAssets().toSet();
+      if (!_lines!.contains(asset)) return null;
+      final data = await rootBundle.load(asset);
+      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      // بصمة الملف بالاسم: إذا التسجيل تغيّر بنسخة جديدة، ما بنسمع القديم
+      final path = '${_tempDir!.path}/said_${_hashBytes(bytes)}.wav';
+      if (!await File(path).exists()) await compute(_unpack, (bytes, path));
+      lastVoice = voice.said;
+      return path;
+    } catch (e) {
+      debugPrint('[walls] جملة مسجّلة: $e');
+    }
+    return null;
+  }
+
+  /// اسم ملف الجملة اللي الموبايل بيعملها: إذا تغيّر النص أو الصوت بيتغيّر.
   static String lineKey(String text, VoiceSpec voice) => _hash('$text|${voice.localKey}');
 
   static Set<String>? _lines;
 
-  /// الجملة جاهزة جوّا التطبيق؟ بينسخها لـ [path].
-  Future<bool> _ready(String key, String path) async {
-    final asset = '$linesDir$key.wav';
-    try {
-      _lines ??= (await AssetManifest.loadFromAssetBundle(rootBundle)).listAssets().toSet();
-      if (!_lines!.contains(asset)) return false;
-      final data = await rootBundle.load(asset);
-      final part = File('$path.part');
-      await part.parent.create(recursive: true);
-      await part.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
-      await part.rename(path);
-      return true;
-    } catch (e) {
-      debugPrint('[walls] جملة جاهزة: $e');
-      return false;
-    }
-  }
+  static String _hash(String s) => _hashBytes(utf8.encode(s));
 
-  static String _hash(String s) {
+  static String _hashBytes(List<int> bytes) {
     // FNV-1a 64 bit (ثابت بين التشغيلات، بعكس hashCode)
     var h = 0xcbf29ce484222325;
-    for (final b in utf8.encode(s)) {
+    for (final b in bytes) {
       h ^= b;
       h *= 0x100000001b3; // الضرب بيلف تلقائياً على 64 بت
     }
     return h.toRadixString(16).replaceAll('-', 'n');
   }
+}
+
+/// بيفك الجملة المضغوطة (IMA ADPCM) لملف WAV عادي: كل مشغّل بيفهمه.
+void _unpack((Uint8List, String) job) {
+  final (bytes, path) = job;
+  final pcm = Pcm.fromWav(bytes) ?? (throw StateError('ملف صوت مش مفهوم'));
+  final part = File('$path.part')..writeAsBytesSync(wav(pcm.samples, pcm.rate), flush: true);
+  part.renameSync(path);
 }
 
 /// دالة عامة (مش closure) عشان تنبعت لـ isolate تاني بأمان.
@@ -239,7 +259,7 @@ class LineResolver {
 
   /// كذا وحدة بيحكوا ورا بعض، وبالآخر كلهم مع بعض. [first]: مين بتبلّش.
   Future<VoiceClip> resolveScene(List<FigureSpec> figures, LineSpec? together, int first) async {
-    final key = '$first|${figures.map((f) => '${f.line.text}|${f.voice.localKey}|${f.gesture.name}').join('|')}|${together?.text}|${tts.localProblem == null}';
+    final key = '$first|${figures.map((f) => '${f.line.text}|${f.voice.said}|${f.voice.localKey}|${f.gesture.name}').join('|')}|${together?.text}|${tts.localProblem == null}';
     final ready = _scenes[key];
     if (ready != null && await File(ready.filePath!).exists()) return ready;
     final paths = <(List<int>, Gesture, List<String>)>[];

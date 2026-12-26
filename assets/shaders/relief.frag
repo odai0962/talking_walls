@@ -195,6 +195,7 @@ vec3 painted(vec2 at) {
     shade *= lip;
   }
   vec3 color = camera(uv);
+  if (v_Fill.z > 0.0) color = mix(color, camera(uv + v_Fill.xy), v_Fill.z);
   if (iris.z + iris.w > 0.0) {
     color = color * (1.0 - iris.z - iris.w) + camera(uv - iris.xy) * iris.z + camera(white) * iris.w;
   }

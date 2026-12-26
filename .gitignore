@@ -54,3 +54,7 @@ secrets.json
 # ملفات الأصوات كبيرة، وبتنزل بأمر واحد: dart run tools/get_voices.dart
 assets/voice/kareem.*
 assets/voice/nabra.*
+
+# تسجيلات الناس الحقيقيين: خاصة، وما بترفع
+assets/voice/real/*
+!assets/voice/real/README.md

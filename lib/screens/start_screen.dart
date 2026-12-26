@@ -149,7 +149,7 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
                     ),
                 ],
                 const Spacer(flex: 2),
-                if (c.settings.brain != 'claude') _BrainCard(brain: c.brain),
+                if (c.settings.brain == 'local') _BrainCard(brain: c.brain),
                 const Spacer(),
                 // ملاحظات للمطوّر بس
                 if (keyMissing)

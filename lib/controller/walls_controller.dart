@@ -46,7 +46,7 @@ LineSpec chatLine(WallSpec wall, String key) {
 }
 
 /// كل الجمل اللي ما بتتغيّر، ومين بيحكيها: القصص، وكلام البنات، و"ما سمعت إشي"...
-/// بيستخدمها التجهيز بأول التطبيق، و tools/make_lines.dart.
+/// بيستخدمها التجهيز بأول التطبيق، و [saidLines].
 List<(LineSpec, VoiceSpec)> fixedLines(WallSpec wall) {
   final voices = wall.figures.isEmpty ? [wall.voice] : [for (final f in wall.figures) f.voice];
   final story = wall.story, together = wall.together;
@@ -61,6 +61,20 @@ List<(LineSpec, VoiceSpec)> fixedLines(WallSpec wall) {
           // بيسلّم بس اللي بيبلّش بالسلام، مش بقصة
           if (key != 'greeting' || wall.type == WallType.chat) (chatLine(wall, key), v),
   ];
+}
+
+/// كل جملة مكتوبة، ومين بيحكيها: الثابتة، وكل الأجوبة. هدول اللي لازم يكونوا مسجّلين
+/// للحيط اللي إله `said` (tools/voices).
+List<(String, VoiceSpec)> saidLines(WallSpec wall) {
+  final voices = wall.figures.isEmpty ? [wall.voice] : [for (final f in wall.figures) f.voice];
+  return {
+    for (final (line, voice) in fixedLines(wall))
+      if (line.audio == null && voice.said != null) (line.text!.trim(), voice),
+    for (final v in voices)
+      if (v.said != null)
+        for (final a in wall.knowledge?.allAnswers ?? const <String>[])
+          if (!wall.real.containsKey(a)) (a.trim(), v),
+  }.toList();
 }
 
 class WallSession {
@@ -242,11 +256,16 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
 
   /// بنجهّز الجمل الثابتة كملفات صوت من قبل: بتشتغل فوراً، وبدون نت.
   Future<void> prewarm() async {
-    unawaited(brain.prepare());
+    if (settings.freeTalk) unawaited(brain.prepare());
     try {
       voiceStatus = await tts.status();
       _log('خدمة الصوت: $voiceStatus');
-      if (voiceStatus?['ready'] != true) {
+      // كل الحكي مسجّل جوّا التطبيق؟ نواقص خدمة الموبايل ما بتهم حدا
+      final needed = settings.freeTalk ||
+          config.walls.any((w) => (w.figures.isEmpty ? [w.voice] : [for (final f in w.figures) f.voice]).any((v) => v.said == null));
+      if (!needed) {
+        voiceProblem = null;
+      } else if (voiceStatus?['ready'] != true) {
         voiceProblem = 'خدمة تحويل النص لصوت مش شغّالة على الموبايل';
       } else if ((voiceStatus?['arabicInstalled'] as num? ?? 0) == 0 &&
           voiceStatus?['arabicLanguage'] != 'available') {
@@ -274,6 +293,19 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
     }
+    // النافورة: اللي قدّام الكاميرا بتبلّش، وما بنعرف مين إلا لما تنعرف. فكل الترتيبات جاهزة
+    for (final wall in config.walls) {
+      for (var i = 0; i < wall.figures.length; i++) {
+        try {
+          await lines.resolveScene(wall.figures, wall.together, i);
+        } catch (e) {
+          _log('تجهيز صوت ${wall.name}: $e');
+          break;
+        }
+      }
+    }
+    // كل الحكي مسجّل: محرّك الصوت ما بينفتح أبداً، والموبايل بيضل خفيف
+    if (!settings.freeTalk) return;
     // الجمل الثابتة جاهزة من قبل، فالمحرّك بينفتح هون: أول جواب ما بيستنّاه
     final engines = {
       for (final wall in config.walls)
@@ -497,7 +529,8 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _stopFallback();
     final s = _session(id);
     _log('انعرف: ${wall.name}');
-    if (wall.canChat && settings.brain != 'claude') unawaited(brain.warmUp(wall.knowledge!));
+    if (wall.canChat && settings.brain == 'local') unawaited(brain.warmUp(wall.knowledge!));
+    if (wall.canChat) unawaited(ears.warmUp(settings.speechLocales));
     if (wall.hasRestore && !s.restored) {
       _restore = 0;
       _face = 0;
@@ -778,6 +811,13 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       s.storyDone = true;
     }
     await s.player.stop();
+    if (gen != _gen) return;
+    if (!_pressing) {
+      // كبسة سريعة: فلّت قبل ما نبلّش نسمع
+      mode = _rest(wall);
+      notifyListeners();
+      return;
+    }
 
     if (!ears.ready) {
       mode = WallMode.listening;
@@ -807,14 +847,19 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     _pressedAt = DateTime.now();
     mode = WallMode.listening;
     notifyListeners();
+    final starting = _starting = ears.start();
     try {
-      await ears.start();
+      await starting;
     } catch (e) {
       _log('سمع: $e');
+      // إذا فلّت قبلها، releaseTalk هي اللي بتكمّل
+      if (gen != _gen || mode != WallMode.listening) return;
       mode = _rest(wall);
       notifyListeners();
     }
   }
+
+  Future<void>? _starting;
 
   /// "اضغط واحكي": فلّت
   Future<void> releaseTalk() async {
@@ -827,8 +872,14 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     mode = WallMode.thinking;
     notifyListeners();
 
-    final heard = await ears.finish();
+    final clock = Stopwatch()..start();
+    try {
+      await _starting; // فلّت بسرعة: السمع لازم يبلّش عشان يقدر يوقف
+    } catch (_) {}
     if (gen != _gen) return;
+    final heard = await ears.finish(enough: wall.knowledge?.knows);
+    if (gen != _gen) return;
+    final heardIn = clock.elapsedMilliseconds;
     if (heard.problem == HeardProblem.network) {
       _log('السمع بده نت: ${heard.detail}');
       return _say(s, 'offline', gen);
@@ -852,13 +903,15 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       s.history.removeRange(0, 2);
     }
     // بيضل يفكّر لحد ما الصوت يجهز. الأجوبة المكتوبة بينحفظ صوتها، فالمرة الجاي بتطلع فوراً
-    await _playLine(s, LineSpec(text: reply), gen,
+    await _playLine(s, LineSpec(text: reply, audio: wall.real[reply]), gen,
         during: WallMode.speaking, after: _rest(wall), keep: fixed);
+    _log('سرعة الرد: السمع $heardIn ms، والصوت ${clock.elapsedMilliseconds - heardIn} ms');
   }
 
   /// جواب الحيط: (النص، هل هو جواب مكتوب من قبل).
   ///
-  /// أول إشي الأجوبة المكتوبة (assets/brain)، بعدين النموذج المجاني جوّا الموبايل.
+  /// الأجوبة المكتوبة (assets/brain) أول إشي، ومع `written` هي وبس: كلها مسجّلة بصوت الحيط.
+  /// مع `local` النموذج المجاني جوّا الموبايل بيجاوب الباقي، بس بصوت آلي.
   /// Claude بس إذا settings.brain = claude وفي مفتاح.
   Future<(String, bool)> think(WallSpec wall, String heard, List<ChatTurn> history) async {
     final k = wall.knowledge;
@@ -881,7 +934,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
         if (e.kind == ChatFailure.auth) devError = e.detail;
       }
     }
-    if (brain.isReady) {
+    if (settings.freeTalk && brain.isReady) {
       try {
         final reply = await brain.reply(
           knowledge: k,

@@ -5,6 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:talking_walls/audio/voice.dart';
 import 'package:talking_walls/chat/local_brain.dart';
 import 'package:talking_walls/config/wall_config.dart';
 import 'package:talking_walls/controller/walls_controller.dart';
@@ -32,9 +33,28 @@ Future<void> main() async {
       final clip = await c.lines.resolve(w.story!, w.voice, keep: false);
       say('voice ${w.id} engine=${c.tts.lastVoice} problem=${c.tts.localProblem} '
           '${sw.elapsedMilliseconds}ms audio=${clip.envelope?.duration.inMilliseconds}ms '
-          'bytes=${await File(clip.filePath!).length()} path=${clip.filePath}');
+          'bytes=${clip.filePath == null ? 0 : await File(clip.filePath!).length()} path=${clip.filePath ?? clip.assetPath}');
     }
     say(await c.testVoice());
+    // سرعة الرد: من النص المسموع لأول صوت. أول مرة، وبعدين مرة تانية لنفس السؤال
+    final player = VoicePlayer();
+    for (final w in config.walls) {
+      for (final q in ['مين رسمك', 'كيفك', 'شو اسمك', 'بتحب القهوة', 'مين رسمك', 'كيفك']) {
+        sw.reset();
+        final (a, fixed) = await c.think(w, q, const []);
+        final clip = await c.lines.resolve(LineSpec(text: a, audio: w.real[a]), w.voice, keep: fixed);
+        final ready = sw.elapsedMilliseconds;
+        await player.load(clip);
+        final loaded = sw.elapsedMilliseconds;
+        await player.playFromStart();
+        while (player.position == Duration.zero && sw.elapsedMilliseconds < 5000) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        say('reply ${w.id} | $q | voice=${c.tts.lastVoice} ready=${ready}ms loaded=${loaded}ms sound=${sw.elapsedMilliseconds}ms');
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        await player.stop();
+      }
+    }
     sw.reset();
     await c.brain.prepare();
     say('brain ${c.brain.state.name} ${sw.elapsedMilliseconds}ms ${c.brain.error ?? ''}');

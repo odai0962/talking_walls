@@ -16,7 +16,8 @@ class Knowledge {
     }
   }
 
-  factory Knowledge.parse(String own, String common, {required String name, required String artist}) {
+  /// [real]: أسئلة جوابها مسجّل بصوت صاحبه الحقيقي. بتغلب على نفس السؤال وين ما كان.
+  factory Knowledge.parse(String own, String common, {String real = '', required String name, required String artist}) {
     final vocative = RegExp(r'^يا:\s*(.+)$', multiLine: true).firstMatch(own)?[1]?.trim() ?? '';
     final personaAt = own.indexOf('شخصية:');
     var persona = '';
@@ -43,13 +44,21 @@ class Knowledge {
 
     final entries = <_Entry>[];
     final guards = <String, _Entry>{};
-    for (final (source, isOwn) in [(own, true), (common, false)]) {
+    final spoken = <String>{};
+    for (final (source, isOwn, isReal) in [(real, true, true), (own, true, false), (common, false, false)]) {
       _Entry? cur;
       for (final raw in source.split('\n')) {
         final line = raw.trim();
         if (line.startsWith('س:')) {
-          cur = _Entry([for (final q in line.substring(2).split('|')) ...forms(q.trim())], isOwn);
-          if (isOwn || !taken.contains(cur.questions.first)) entries.add(cur);
+          final asked = [for (final q in line.substring(2).split('|')) ...forms(q.trim())];
+          final dropped = !isOwn && asked.isNotEmpty && taken.contains(asked.first);
+          if (isReal) {
+            spoken.addAll(asked);
+          } else {
+            asked.removeWhere(spoken.contains);
+          }
+          cur = _Entry(asked, isOwn);
+          if (asked.isNotEmpty && !dropped) entries.add(cur);
         } else if (line.startsWith('@')) {
           final at = line.indexOf(':');
           final words = line.substring(at + 1).split('|').map((w) => w.trim()).where((w) => w.isNotEmpty);
@@ -100,17 +109,29 @@ class Knowledge {
   /// كل الأجوبة، لأداة فحص القاموس وللصوت الجاهز مسبقاً.
   Iterable<String> get allAnswers => [..._entries, ..._guards.values].expand((e) => e.answers);
 
+  /// هالكلمات بيكفّوا، والجواب معروف؟
+  bool knows(String question) {
+    final last = Map.of(_lastAnswer); // السؤال لسا ما انسأل: ما بيغيّر الدور بين الأجوبة
+    final known = find(question).source.startsWith('قاعدة');
+    _lastAnswer
+      ..clear()
+      ..addAll(last);
+    return known;
+  }
+
   Lookup find(String question) {
     final words = _tokens(question);
     if (words.isEmpty) return Lookup._(pick('مش فاهم'), const [], 'empty');
     for (final g in const ['خطر', 'ممنوع', 'سياسة', 'دين']) {
       if (_hits(g, question)) return Lookup._(pick(g), const [], g);
     }
+    final plain = _plain(question);
     final scored = <(double, _Entry, int)>[];
     for (final e in _entries) {
       var best = 0.0, at = 0;
       for (var i = 0; i < e.tokens.length; i++) {
-        final s = _score(words, e.tokens[i]);
+        // نفس السؤال بالحرف بيغلب سؤال إله نفس الكلمات المهمة ("وش علومك" غير "شو يعني علومك")
+        final s = _score(words, e.tokens[i]) + (e.plain[i] == plain ? 0.05 : 0);
         if (s > best) (best, at) = (s, i);
       }
       if (best > 0) scored.add((best + (e.own ? 0.03 : 0), e, at));
@@ -227,8 +248,15 @@ class Knowledge {
     'بدنا': 'بدي', 'حابب': 'بدي', 'نفسي': 'بدي', 'القهوه': 'قهوه', 'النكته': 'نكته', 'اسمك': 'اسمك',
   };
 
+  /// عالدوار والدوار، بتعرفي وبتعرفوا وبتعرف: نفس الكلمة.
+  static String _root(String w) {
+    final bare = w.replaceFirst(RegExp(r'^(و?[عبه]?ال|لل)(?=.{3})'), '');
+    final verb = bare.startsWith('بت') && bare.length > 5 ? bare.replaceFirst(RegExp(r'(ي|وا)$'), '') : bare;
+    return _same[verb] ?? verb;
+  }
+
   static List<String> _tokens(String s) {
-    final all = [for (final w in _plain(s).split(' ')) if (w.isNotEmpty) _same[w] ?? w];
+    final all = [for (final w in _plain(s).split(' ')) if (w.isNotEmpty) _root(_same[w] ?? w)];
     final kept = all.where((w) => !_noise.contains(w)).toList();
     return kept.isEmpty ? all : kept;
   }
@@ -244,10 +272,13 @@ class Lookup {
 }
 
 class _Entry {
-  _Entry(this.questions, this.own) : tokens = [for (final q in questions) Knowledge._tokens(q)];
+  _Entry(this.questions, this.own)
+      : tokens = [for (final q in questions) Knowledge._tokens(q)],
+        plain = [for (final q in questions) Knowledge._plain(q)];
   final List<String> questions;
   final bool own;
   final List<List<String>> tokens;
+  final List<String> plain;
   final List<String> answers = [];
 }
 

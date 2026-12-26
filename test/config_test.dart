@@ -6,18 +6,31 @@ import 'package:talking_walls/config/wall_config.dart';
 import 'package:talking_walls/controller/walls_controller.dart';
 
 void main() {
-  testWidgets('كل الجمل الثابتة جاهزة جوّا التطبيق', (tester) async {
-    final config = (await tester.runAsync(AppConfig.load))!;
-    final missing = [
-      for (final wall in config.walls)
-        for (final (line, voice) in fixedLines(wall))
-          if (line.audio == null && voice.isLocal)
-            if (!File('${Tts.linesDir}${Tts.lineKey(line.text!.trim(), voice)}.wav').existsSync()) line.text,
-    ];
-    expect(missing, isEmpty, reason: 'شغّل: flutter test tools/make_lines.dart');
+  testWidgets('كل جملة مكتوبة إلها تسجيل جوّا التطبيق، وبلا ملفات زيادة', (tester) async {
+    // بلا التسجيلات الحقيقية: مش موجودة عند اللي بينزّل الكود من GitHub
+    final config = (await tester.runAsync(() => AppConfig.load(real: false)))!;
+    final wanted = <String, String>{};
+    for (final wall in config.walls) {
+      final voices = [wall.voice, for (final f in wall.figures) f.voice];
+      expect(voices.every((v) => v.said != null), isTrue, reason: wall.id);
+      for (final (text, voice) in saidLines(wall)) {
+        wanted[Tts.saidAsset(text, voice.said!)] = '${voice.said}: $text';
+      }
+    }
+    final files = {
+      for (final dir in [Tts.saidDir, realDir])
+        for (final f in Directory(dir).listSync().whereType<File>())
+          if (f.path.endsWith('.wav')) '$dir${f.uri.pathSegments.last}',
+    };
+    // صوت أبو حسام خاص: مش موجود عند اللي بينزّل الكود من GitHub
+    if (!files.any((f) => f.startsWith(realDir))) wanted.removeWhere((k, _) => k.startsWith(realDir));
+    const how = 'سجّل الناقص: README ← "كيف بنسجّل الأصوات"';
+    expect({for (final w in wanted.entries) if (!files.contains(w.key)) w.value}, isEmpty, reason: how);
     // القصة، وكلام البنات بأصواتهم الأربعة
     expect(fixedLines(config.wall('mannequin')!).length, 6);
     expect(fixedLines(config.wall('fountain')!).length, 28);
+    // كل بنت إلها صوتها
+    expect({for (final f in config.wall('fountain')!.figures) f.voice.said}, hasLength(4));
   });
 
   testWidgets('walls.json loads: only approved walls, faces and persona ready', (tester) async {
@@ -59,7 +72,7 @@ void main() {
     expect(lady.parts.map((p) => p.kind).toList(), ['eye', 'eye', 'mouth']);
     expect(lady.parts.last.bow, greaterThan(0));
     expect(lady.toNative()['relief'], allOf(containsPair('glint', 0.22), containsPair('lid', 2.4)));
-    expect((lady.toNative()['parts']! as List).last, containsPair('bow', 0.016));
+    expect((lady.toNative()['parts']! as List).last, containsPair('bow', lady.parts.last.bow));
     expect(abu.relief!.lid, 0);
     expect(lady.voice.engine, 'nabra');
     expect(lady.lines['didntHear']!.text, isNot(contains('عمي')));
@@ -91,8 +104,9 @@ void main() {
     expect(c.wall('erased_wall'), isNull);
     expect(c.settings.claudeModel, 'claude-opus-5-5');
 
-    // الكل ببلاش وجوّا الموبايل: صوت محلي ونموذج محلي، وكل الحيطان بترد
-    expect(c.settings.brain, 'local');
+    // الكل ببلاش وجوّا الموبايل: كل الحكي مسجّل من قبل، وكل الحيطان بترد
+    expect(c.settings.brain, 'written');
+    expect(c.settings.freeTalk, isFalse);
     expect(c.settings.localBrain.sha256, hasLength(64));
     for (final w in c.walls) {
       expect(w.canChat, isTrue, reason: w.id);

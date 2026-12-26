@@ -29,7 +29,7 @@ WALLS = os.path.join(ROOT, 'assets', 'walls')
 def load_relief(path):
     with open(path, 'rb') as f:
         b = f.read()
-    if b[:4] != b'TWR1':
+    if b[:4] not in (b'TWR1', b'TWR2'):
         raise SystemExit('ملف العمق مش مزبوط: ' + path)
     nx, ny, mw, mh = struct.unpack_from('<4H', b, 4)
     n, at = nx * ny, 12
@@ -43,9 +43,10 @@ def load_relief(path):
     depth = take('<u2', n) / 65535
     fu, fv = take('<i2', n) / 65535, take('<i2', n) / 65535
     head, shadow, light = take('u1', n) / 255, take('u1', n) / 255, take('i1', n) / 127
+    mend_u, mend_v, mend = [take(t, n) / k for t, k in (('<i2', 65535), ('<i2', 65535), ('u1', 255))] if b[:4] == b'TWR2' else np.zeros((3, n))
     mask = take('u1', mw * mh).reshape(mh, mw)
     v, u = np.mgrid[0:ny, 0:nx]
-    data = np.c_[u.ravel() / (nx - 1), v.ravel() / (ny - 1), depth, head, shadow, light, fu, fv].astype('f4')
+    data = np.c_[u.ravel() / (nx - 1), v.ravel() / (ny - 1), mend, depth, head, shadow, light, fu, fv, mend_u, mend_v].astype('f4')
     a = (v[:-1, :-1] * nx + u[:-1, :-1]).ravel()
     idx = np.stack([a, a + nx, a + 1, a + 1, a + nx, a + nx + 1], -1).ravel().astype('u4')
     return data, idx, mask
@@ -61,7 +62,7 @@ def load_wall(wall_id):
 
 def flat():
     """رسمة مستوية: مربّع واحد بلا عمق، نفس ReliefMesh.flat بالتطبيق."""
-    data = np.zeros((4, 8), 'f4')
+    data = np.zeros((4, 11), 'f4')
     data[:, :2] = [[0, 0], [1, 0], [0, 1], [1, 1]]
     return data, np.uint32([0, 2, 1, 1, 2, 3]), np.uint8([[255]])
 
@@ -91,7 +92,7 @@ class Relief:
             fs = f.read()
         self.prog = self.ctx.program(vertex_shader=vs, fragment_shader=fs)
         vbo, ibo = self.ctx.buffer(data.tobytes()), self.ctx.buffer(idx.tobytes())
-        self.vao = self.ctx.vertex_array(self.prog, [(vbo, '2f 4f 2f', 'a_Uv', 'a_Shape', 'a_Fill')], ibo)
+        self.vao = self.ctx.vertex_array(self.prog, [(vbo, '3f 4f 4f', 'a_Uv', 'a_Shape', 'a_Fill')], ibo)
         self.mask = self.ctx.texture((mask.shape[1], mask.shape[0]), 1, mask.tobytes(), alignment=1)
         self.mask.repeat_x = self.mask.repeat_y = False
         self.back = self.ctx.program(

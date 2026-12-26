@@ -8,7 +8,7 @@ import simd
 /// شكل الرسمة الـ 3D من ملف ‎.relief (بيطلع من tools/prepare_wall.py، والصيغة
 /// مكتوبة فيه). نفس القراءة بـ ReliefRenderer.kt على أندرويد.
 private struct ReliefMesh {
-  /// لكل نقطة 8 أرقام: u v | عمق، راس، ظل، ضو | تعبئة u v
+  /// لكل نقطة 11 رقم: u v، وقديش السلك مغطّيها | عمق، راس، ظل، ضو | تعبئة u v، ومن وين لونها مكان السلك (TWR2)
   var vertices: [Float]
   var indices: [UInt16]
   var mask: [UInt8]
@@ -18,10 +18,10 @@ private struct ReliefMesh {
   /// رسمة مستوية: مربّع واحد بلا عمق (عيونها وتمها بس بيتحركوا).
   static let flat = ReliefMesh(
     vertices: [
-      0, 0, 0, 0, 0, 0, 0, 0,
-      1, 0, 0, 0, 0, 0, 0, 0,
-      0, 1, 0, 0, 0, 0, 0, 0,
-      1, 1, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ],
     indices: [0, 2, 1, 1, 2, 3], mask: [255], maskWidth: 1, maskHeight: 1)
 
@@ -35,7 +35,8 @@ private struct ReliefMesh {
 
   init?(data: Data) {
     let b = [UInt8](data)
-    guard b.count > 12, b[0] == 0x54, b[1] == 0x57, b[2] == 0x52, b[3] == 0x31 else { return nil }  // TWR1
+    guard b.count > 12, b[0] == 0x54, b[1] == 0x57, b[2] == 0x52, b[3] == 0x31 || b[3] == 0x32 else { return nil }  // TWR1 / TWR2
+    let mends = b[3] == 0x32
     func u16(_ at: Int) -> Int { return Int(b[at]) | (Int(b[at + 1]) << 8) }
     func i16(_ at: Int) -> Float {
       return Float(Int16(bitPattern: UInt16(b[at]) | (UInt16(b[at + 1]) << 8)))
@@ -45,26 +46,32 @@ private struct ReliefMesh {
     let mw = u16(8)
     let mh = u16(10)
     let n = nx * ny
-    guard nx > 1, ny > 1, n < 65536, b.count == 12 + 9 * n + mw * mh else { return nil }
+    guard nx > 1, ny > 1, n < 65536, b.count == 12 + (mends ? 14 : 9) * n + mw * mh else { return nil }
     let depth = 12
     let fillU = depth + 2 * n
     let fillV = fillU + 2 * n
     let head = fillV + 2 * n
     let shadow = head + n
     let light = shadow + n
-    let maskAt = light + n
+    let mendU = light + n
+    let mendV = mendU + 2 * n
+    let mend = mendV + 2 * n
+    let maskAt = mends ? mend + n : mendU
 
     var v: [Float] = []
-    v.reserveCapacity(n * 8)
+    v.reserveCapacity(n * 11)
     for i in 0..<n {
       v.append(Float(i % nx) / Float(nx - 1))
       v.append(Float(i / nx) / Float(ny - 1))
+      v.append(mends ? Float(b[mend + i]) / 255 : 0)
       v.append(Float(u16(depth + 2 * i)) / 65535)
       v.append(Float(b[head + i]) / 255)
       v.append(Float(b[shadow + i]) / 255)
       v.append(Float(Int8(bitPattern: b[light + i])) / 127)
       v.append(i16(fillU + 2 * i) / 65535)
       v.append(i16(fillV + 2 * i) / 65535)
+      v.append(mends ? i16(mendU + 2 * i) / 65535 : 0)
+      v.append(mends ? i16(mendV + 2 * i) / 65535 : 0)
     }
     var idx: [UInt16] = []
     idx.reserveCapacity((nx - 1) * (ny - 1) * 6)
@@ -199,7 +206,7 @@ final class WallRenderer {
     do {
       figure = try pipeline(
         "figure", WallShaders.figureVertex, WallShaders.figureFragment,
-        strides: [(.float2, 0), (.float4, 8), (.float2, 24)], stride: 32, blend: true)
+        strides: [(.float3, 0), (.float4, 12), (.float4, 28)], stride: 44, blend: true)
     } catch {
       problem = error.localizedDescription
     }

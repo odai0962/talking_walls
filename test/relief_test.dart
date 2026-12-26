@@ -13,11 +13,12 @@ void main() {
     test('ملف العمق سليم: ${file.uri.pathSegments.last}', () {
       final bytes = file.readAsBytesSync();
       final b = ByteData.sublistView(bytes);
-      expect(String.fromCharCodes(bytes.take(4)), 'TWR1');
+      final kind = String.fromCharCodes(bytes.take(4));
+      expect(kind, anyOf('TWR1', 'TWR2'));
       final nx = b.getUint16(4, Endian.little), ny = b.getUint16(6, Endian.little);
       final mw = b.getUint16(8, Endian.little), mh = b.getUint16(10, Endian.little);
       final n = nx * ny;
-      expect(bytes.length, 12 + n * 6 + n * 3 + mw * mh);
+      expect(bytes.length, 12 + n * 6 + n * 3 + (kind == 'TWR2' ? n * 5 : 0) + mw * mh);
       // أرقام المثلثات 16 بت على الموبايل
       expect(n, lessThan(65536));
 

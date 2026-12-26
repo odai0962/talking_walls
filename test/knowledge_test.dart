@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:talking_walls/chat/ears.dart';
 import 'package:talking_walls/chat/knowledge.dart';
 import 'package:talking_walls/voice/lexicon.dart';
 
@@ -98,7 +99,7 @@ void main() {
     'وش علومك': ['ضيفنا', 'بشوفتك'],
     'من وين إنت': ['البادية', 'عشيرتي'],
     'شو يعني اقلط': ['تفضّل'],
-    'احكيلي عن المنسف': ['باللبن'],
+    'احكيلي عن المنسف': ['بالجميد'],
     'شو يعني النجر': ['ندقّ'],
     'بدي أركب الجمل': ['الرصيف'],
     'ليش في عمود قدامك': ['العمود'],
@@ -210,5 +211,40 @@ void main() {
     expect(cleanReply('القهوة أطيب إشي. بحبها كتير. وكمان إشي ثالث. رابع'), 'القهوة أطيب إشي. بحبها كتير.');
     expect(cleanReply('أهلين يا عمي. والله اليوم الجو حلو بس'), 'أهلين يا عمي.');
     expect(cleanReply('😊'), isNull);
+  });
+
+  test('الجواب المسجّل بصوت صاحبه بيغلب المكتوب، والباقي بيضل', () {
+    final k = Knowledge.parse(
+      'يا: يا عمي\nس: شو اسمك | مين إنت\nج: مكتوب\n\nس: شو قصتك\nج: قصة',
+      'س: كيفك\nج: تمام\n\nس: مين رسمك\nج: رسام',
+      real: 'س: شو اسمك | مين رسمك\nج: حقيقي',
+      name: 'أبو حسام',
+      artist: '',
+    );
+    expect(k.find('شو اسمك').answer, 'حقيقي');
+    expect(k.find('مين رسمك').answer, 'حقيقي');
+    expect(k.find('مين إنت').answer, 'مكتوب');
+    expect(k.find('شو قصتك').answer, 'قصة');
+    expect(k.find('كيفك').answer, 'تمام');
+  });
+
+  test('معرفة الجواب من قبل ما بتخرّب الدور بين الأجوبة', () {
+    final k = Knowledge.parse('شخصية:\nأنا حيط.\n\nس: كيفك\nج: أول\nج: تاني\n', 'س: مرحبا\nج: أهلين\n\nمش فاهم:\nج: شو؟\n', name: 'حيط', artist: '');
+    var before = '';
+    for (var i = 0; i < 12; i++) {
+      expect(k.knows('كيفك'), isTrue);
+      final now = k.find('كيفك').answer!;
+      expect(now, isNot(before));
+      before = now;
+    }
+    expect(k.knows('وين أقرب مطار بالمريخ'), isFalse);
+  });
+
+  test('سرعة الرد: بنستنّى أقل لما الجواب معروف، وما بنقطع كلام لسا بيتغيّر', () {
+    const ms = Duration(milliseconds: 1);
+    expect(Ears.settled(ms * 230, ms * 900, sure: true), isTrue);
+    expect(Ears.settled(ms * 230, ms * 100, sure: true), isFalse);
+    expect(Ears.settled(ms * 230, ms * 900, sure: false), isFalse);
+    expect(Ears.settled(ms * 700, ms * 710, sure: false), isTrue);
   });
 }

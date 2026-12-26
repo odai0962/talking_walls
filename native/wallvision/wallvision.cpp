@@ -643,6 +643,11 @@ struct Found {
 
 const int kPatch = 9;       // pixels on a side
 const int kPatience = 15;   // frames to wait for a wall that slipped away
+const float kShare = 0.22f;
+// A photo on a screen that was itself taken from the side, seen from the side again: no single place of the camera
+// explains it fully, so fewer points fit. When the search was this sure, fewer are enough.
+const float kLowShare = 0.13f;
+const int kSure = 30;
 
 inline bool sample(const Gray &g, float x, float y, float &v) {
   if (!(x >= 0 && y >= 0 && x < g.w - 1 && y < g.h - 1)) return false;
@@ -733,7 +738,8 @@ struct Frame {
 
 /// Moves the pose from where it was to where the wall is in this frame.
 /// tried: the points looked for in the full picture (first), and those that were there (second = 1).
-bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *error, bool wide, std::vector<std::pair<int, int>> *tried_) {
+/// need: the share of the points looked for that must be there.
+bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *error, bool wide, std::vector<std::pair<int, int>> *tried_, float need) {
   if (!sound(pose)) return false;
   const int levels = (int)fr.img.size();
   // the view of the model that was taken from nearest to here
@@ -846,7 +852,7 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
   }
   *error = n ? (float)std::sqrt(e / n) : 9;
   *share = got / tried;
-  return n >= 14 && got > 0.22f * tried;
+  return n >= 14 && got > need * tried;
 }
 
 // ------------------------------------------------------------------ searching
@@ -1038,6 +1044,7 @@ struct WV {
   int now = -1;
   Pose pose;
   int missed = 0;
+  float need = kShare;
   std::deque<std::shared_ptr<Frame>> recent;
   // searching
   bool threaded = false, stop = false, busy = false, hasAnswer = false;
@@ -1235,7 +1242,7 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
   }
   float share = 0, error = 9;
   std::vector<std::pair<int, int>> tried;
-  auto advance = [&](const Model &m, const Frame &f, Pose &p, bool wide) {
+  auto advance = [&](const Model &m, const Frame &f, Pose &p, bool wide, float need) {
     Pose q = p;
     if (f.hasTurn) {
       mul3(f.turn, p.r, q.r);
@@ -1243,13 +1250,13 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
       std::memcpy(t.r, f.turn, sizeof t.r);
       q.t = t.rot(p.t);
     }
-    if (follow(m, f, q, &share, &error, wide, m.flat ? &tried : nullptr)) {
+    if (follow(m, f, q, &share, &error, wide, m.flat ? &tried : nullptr, need)) {
       p = q;
       return true;
     }
     if (f.hasTurn) {  // perhaps the turn was wrong
       q = p;
-      if (follow(m, f, q, &share, &error, true, m.flat ? &tried : nullptr)) {
+      if (follow(m, f, q, &share, &error, true, m.flat ? &tried : nullptr, need)) {
         p = q;
         return true;
       }
@@ -1259,7 +1266,7 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
 
   if (w->now >= 0) {
     Pose p = w->pose;
-    if (advance(*w->models[w->now], *fr, p, true)) {
+    if (advance(*w->models[w->now], *fr, p, true, w->need)) {
       w->pose = p;
       w->missed = 0;
       if (w->models[w->now]->flat) w->seen.add(*w->models[w->now], tried);
@@ -1330,15 +1337,16 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
       Pose p = r.pose;
       auto it = std::find(w->recent.begin(), w->recent.end(), from);
       bool ok = it != w->recent.end();
+      const float need = m.flat && r.fits >= kSure ? kLowShare : kShare;
       if (ok) {
         Frame first = **it;
         first.hasTurn = false;
-        ok = advance(m, first, p, false);
-        for (++it; ok && it != w->recent.end(); ++it) ok = advance(m, **it, p, true);
+        ok = advance(m, first, p, false, need);
+        for (++it; ok && it != w->recent.end(); ++it) ok = advance(m, **it, p, true, need);
       }
       if (ok) {
         if (w->now != r.model) w->seen.clear();
-        w->now = r.model, w->pose = p, w->missed = 0, w->looks = 0;
+        w->now = r.model, w->pose = p, w->missed = 0, w->looks = 0, w->need = need;
       }
       else share = 0, error = 9;
     }

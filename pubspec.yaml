@@ -2,7 +2,7 @@ name: talking_walls
 description: "الحيطان اللي بتحكي - تطبيق جداريات اللويبدة"
 publish_to: 'none'
 
-version: 1.5.0+6
+version: 1.6.0+7
 
 environment:
   sdk: ^3.13.3
@@ -60,5 +60,6 @@ flutter:
     # الـ shader اللي بيطلّع الرسمة 3D (أندرويد وأداة المعاينة)
     - assets/shaders/
     - assets/voice/
-    # الجمل الثابتة جاهزة: flutter test tools/make_lines.dart
-    - assets/voice/lines/
+    # كل الجمل المكتوبة مسجّلة من قبل (tools/voices)، وتسجيل الناس الحقيقيين إذا موجود
+    - assets/voice/said/
+    - assets/voice/real/

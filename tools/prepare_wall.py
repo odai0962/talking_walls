@@ -13,8 +13,14 @@ assets/walls/abu_husam.relief. ملف الـ json فيه (كله نسبة من �
   crop        وين الشخص: [x0, y0, x1, y1]. العمق بينحسب من هالقطعة بس
   plain       تنعيم الصورة قبل العمق (بكسل على صورة 900)، إذا الوجه كله نقشات
   body        ارتفاع الجسم تحت الراس (0..1)، بدل اللي بيقدّره النموذج
+  least       أقل ارتفاع لأي جزء من الشخص بعيد عن طرفه (0..1)
+  keep        شبابيك جنب الشخص بالزبط: ما بنعبّي فوقهم لون حيط أبداً (قائمة مضلّعات)
   flush       خطوط لازم تضل لازقة بالحيط: [{line: [[x, y], ...], r: لأي بُعد}]
   avoid       أماكن ما بناخد منها لون الحيط (أسلاك، شبابيك): قائمة مضلّعات
+  cables      أسلاك نازلة قدّام الشخص: [{left, right: خطوط من فوق لتحت، shift, paint: [dx, dy]}].
+              وهو طالع بيصير قدّامهم: دهانه مكانهم بينأخد من جنبهم (على بُعد paint، وبلاها
+              معكوس من يمين right)، والحيط اللي وراه بتضل فيه الأسلاك (من مكان مكشوف على بُعد shift)
+  tubes       أجزاء مدوّرة مثل الذراع والياقة: [{line, r: العرض, h: [أول الخط, آخره]}]
 وللرسمات المبسّطة اللي النموذج ما بيفهمها (مثل shemagh.json)، بننحتها بإيدنا بدل النموذج:
   layers      طبقات فوق بعض: [{poly: [[x, y], ...], h: الارتفاع 0..1, r: قديش طرفها مدوّر}]
   bumps       نتوءات على خط: [{line: [[x, y], ...], r: العرض, h: [أول الخط, آخره]}] (سالب = حفرة)
@@ -33,11 +39,12 @@ assets/walls/abu_husam.relief. ملف الـ json فيه (كله نسبة من �
 بده: pip install numpy opencv-python onnxruntime
 
 صيغة الملف (little endian):
-  "TWR1" | u16 nx, ny | u16 mw, mh
+  "TWR1" (أو "TWR2" إذا في cables) | u16 nx, ny | u16 mw, mh
   u16 depth[ny*nx]          0..65535 = 0..1 (الارتفاع الحقيقي من walls.json)
   i16 fillU[ny*nx], fillV   /65535 = إزاحة كنسبة من الصورة
   u8  head[ny*nx], shadow   /255
   i8  light[ny*nx]          /127
+  i16 mendU[ny*nx], mendV   /65535، وu8 mend /255 (TWR2 بس): الدهان مكان السلك من وين بينأخد، وقديش
   u8  mask[mh*mw]           255 = الشخص، 128 = الحيط اللي وراه مباشرة (بيتعبّى)، 0 = الحيط زي ما هو
 """
 import argparse
@@ -156,6 +163,12 @@ def cropped_depth(im, hard, spec, args):
         # الكتاف والصدر مدوّرين: عالي بالنص وبينزل بالراحة عند الأطراف
         t = np.clip(cv2.distanceTransform(cv2.copyMakeBorder(big, 1, 1, 1, 1, cv2.BORDER_CONSTANT), cv2.DIST_L2, 5)[1:-1, 1:-1] / (0.16 * w), 0, 1)
         r = r * k + spec['body'] * (0.45 + 0.55 * np.sqrt(1 - (1 - t) ** 2)) * (1 - k)
+    if 'least' in spec:
+        # الشعر الغامق بيطلع بنموذج العمق كإنه من الحيط: ولا جزء من الراس بيضل لازق
+        r = np.maximum(r, spec['least'] * np.sqrt(1 - (1 - t) ** 2) * (big > 0))
+    if spec.get('tubes'):
+        sw, sh = hard.shape[1], hard.shape[0]
+        r = r + cv2.resize(ridges(spec['tubes'], sw, sh), (w, h), interpolation=cv2.INTER_CUBIC)
     return r.astype('f4')
 
 
@@ -173,21 +186,7 @@ def sculpted(spec, w, h):
         t = np.clip(cv2.distanceTransform(pad, cv2.DIST_L2, 5)[1:-1, 1:-1] / (p['r'] * sw), 0, 1)
         top = p['h'] * (0.55 + 0.45 * np.sqrt(1 - (1 - t) ** 2))
         r = r * (1 - soft) + cv2.GaussianBlur(top, (0, 0), 2) * soft
-    yy, xx = np.mgrid[0:sh, 0:sw].astype('f4') + 0.5
-    for b in spec.get('bumps', []):
-        pts = np.float32(b['line']) * [sw, sh]
-        seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-        run = np.r_[0, np.cumsum(seg)] / max(seg.sum(), 1e-6)
-        best, along = np.full((sh, sw), 1e9, 'f4'), np.zeros((sh, sw), 'f4')
-        for i in range(len(seg)):
-            d = pts[i + 1] - pts[i]
-            t = np.clip(((xx - pts[i][0]) * d[0] + (yy - pts[i][1]) * d[1]) / max(float(d @ d), 1e-6), 0, 1)
-            e = np.hypot(xx - pts[i][0] - t * d[0], yy - pts[i][1] - t * d[1])
-            near = e < best
-            best = np.where(near, e, best)
-            along = np.where(near, run[i] + t * (run[i + 1] - run[i]), along)
-        amount = b['h'][0] + (b['h'][1] - b['h'][0]) * cv2.GaussianBlur(along, (0, 0), 4)
-        r += amount * np.exp(-0.5 * (best / (b['r'] * sw * 0.55)) ** 2)
+    r += ridges(spec.get('bumps', []), sw, sh)
     return cv2.resize(np.clip(r, 0, 1.05), (w, h), interpolation=cv2.INTER_CUBIC).astype('f4')
 
 
@@ -210,6 +209,48 @@ def lift_map(spec, w, h):
         cv2.polylines(m, [line], False, 0)
         lift *= smoothstep(0, f['r'] * w, cv2.distanceTransform(m, cv2.DIST_L2, 5))
     return cv2.GaussianBlur(lift, (0, 0), 3)
+
+
+def cable_maps(spec, w, h, row):
+    """مكان الأسلاك: من وين الشخص بياخد دهانه (إزاحة، ووزن)، ومن وين الحيط بياخد أسلاكه."""
+    yy, xx = np.mgrid[0:h, 0:w].astype('f4') + 0.5
+    to, mend, wires = np.zeros((h, w, 2), 'f4'), np.zeros((h, w), 'f4'), []
+    for c in spec.get('cables', []):
+        lx, rx = (np.interp(yy[:, 0] / h, [p[1] for p in c[k]], [p[0] for p in c[k]])[:, None] * w for k in ('left', 'right'))
+        rows = ((yy >= c['left'][0][1] * h) & (yy <= c['left'][-1][1] * h))
+        here = rows & (xx < rx + 0.02 * w)
+        if 'paint' in c:
+            to[here] = c['paint']
+        else:
+            to[here] = np.stack([2 * np.maximum(rx - xx, 0) / w, np.zeros_like(xx)], -1)[here]
+        mend = np.maximum(mend, np.where(rows, smoothstep(lx - 0.012 * w, lx, xx) * (1 - smoothstep(rx, rx + 0.012 * w, xx)), 0))
+        wires.append((rows & (xx > lx - 0.004 * w) & (xx < rx + 0.004 * w), c['shift'][0] * w, c['shift'][1] * h))
+    # وين المصدر بيتغيّر فجأة بين جزئين، الشبكة بتمرّق على كل اللي بينهم بصف واحد وبيطلع خط غريب: هون بنترك السلك
+    for a, b in zip(spec.get('cables', []), spec.get('cables', [])[1:]):
+        if a['left'][-1][1] == b['left'][0][1]:
+            mend = mend * np.clip(np.abs(yy - b['left'][0][1] * h) / row - 1, 0, 1)
+    return to, mend.astype('f4'), wires
+
+
+def ridges(lines, w, h):
+    """ارتفاع خط عريض ومدوّر، ممكن يعلى أو يوطى على طوله."""
+    r = np.zeros((h, w), 'f4')
+    yy, xx = np.mgrid[0:h, 0:w].astype('f4') + 0.5
+    for b in lines:
+        pts = np.float32(b['line']) * [w, h]
+        seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+        run = np.r_[0, np.cumsum(seg)] / max(seg.sum(), 1e-6)
+        best, along = np.full((h, w), 1e9, 'f4'), np.zeros((h, w), 'f4')
+        for i in range(len(seg)):
+            d = pts[i + 1] - pts[i]
+            t = np.clip(((xx - pts[i][0]) * d[0] + (yy - pts[i][1]) * d[1]) / max(float(d @ d), 1e-6), 0, 1)
+            e = np.hypot(xx - pts[i][0] - t * d[0], yy - pts[i][1] - t * d[1])
+            near = e < best
+            best = np.where(near, e, best)
+            along = np.where(near, run[i] + t * (run[i + 1] - run[i]), along)
+        amount = b['h'][0] + (b['h'][1] - b['h'][0]) * cv2.GaussianBlur(along, (0, 0), 4)
+        r += amount * np.exp(-0.5 * (best / (b['r'] * w * 0.55)) ** 2)
+    return r
 
 
 def build(r, hard, spec, args):
@@ -248,6 +289,7 @@ def build(r, hard, spec, args):
     # التعبئة: انعكاس حوالين حد أوسع شوي من الشخص، فما بيضل طرف منه عالحيط
     grow = max(3, round(args.grow * mw))
     big = cv2.dilate(hard, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
+    mend_to, mend, wires = cable_maps(spec, mw, mh, mh / round((args.grid - 1) / aspect))
     busy = big | polygons(spec.get('avoid', []), mw, mh)
     _, lab = cv2.distanceTransformWithLabels(busy, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
     free = busy == 0
@@ -268,6 +310,8 @@ def build(r, hard, spec, args):
     off[~done] = np.stack([nx_, ny_], -1)[~done] * 1.02
     ww = cv2.GaussianBlur(big.astype('f4'), (0, 0), 5)[..., None]
     off = cv2.GaussianBlur(off * big[..., None], (0, 0), 5) / np.maximum(ww, 1e-3)
+    for at, dx, dy in wires:
+        off[at] = dx, dy
 
     # ظل ناعم ورا الشخص، نازل لتحت شوي (الضو من فوق)
     sh = cv2.GaussianBlur(hard * lift, (0, 0), 0.022 * mw)
@@ -295,11 +339,14 @@ def build(r, hard, spec, args):
     def grid(a):
         return cv2.remap(a.astype('f4'), mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
+    # إطار الشباك اللي لازق فيها بيضل مثل ما هو
+    big = np.where(polygons(spec.get('keep', []), mw, mh) > 0, hard, big)
     soft = 0.5 * sum(np.clip(cv2.GaussianBlur(a.astype('f4'), (0, 0), args.feather), 0, 1) for a in (hard, big))
     return {
         'nx': gx, 'ny': gy, 'mw': mw, 'mh': mh,
         'depth': grid(depth), 'fillU': grid(off[..., 0]) / mw, 'fillV': grid(off[..., 1]) / mh,
         'head': grid(head), 'shadow': grid(shadow), 'light': grid(light), 'mask': soft,
+        **({'mendU': grid(mend_to[..., 0]), 'mendV': grid(mend_to[..., 1]), 'mend': grid(mend)} if spec.get('cables') else {}),
         'debug': (depth, off, shadow, light, head),
     }
 
@@ -310,9 +357,11 @@ def save(path, d):
         return np.clip(np.round(a * k), i.min, i.max).astype(t).tobytes()
 
     with open(path, 'wb') as f:
-        f.write(b'TWR1' + struct.pack('<4H', d['nx'], d['ny'], d['mw'], d['mh']))
+        f.write((b'TWR2' if 'mend' in d else b'TWR1') + struct.pack('<4H', d['nx'], d['ny'], d['mw'], d['mh']))
         f.write(q(d['depth'], 65535, '<u2') + q(d['fillU'], 65535, '<i2') + q(d['fillV'], 65535, '<i2'))
         f.write(q(d['head'], 255, 'u1') + q(d['shadow'], 255, 'u1') + q(d['light'], 127, 'i1'))
+        if 'mend' in d:
+            f.write(q(d['mendU'], 65535, '<i2') + q(d['mendV'], 65535, '<i2') + q(d['mend'], 255, 'u1'))
         f.write(q(d['mask'], 255, 'u1'))
 
 

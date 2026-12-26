@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talking_walls/audio/envelope.dart';
+import 'package:talking_walls/audio/pcm.dart';
 import 'package:talking_walls/audio/voice.dart';
 import 'package:talking_walls/voice/engine.dart';
 import 'package:talking_walls/voice/jordanian.dart';
@@ -145,6 +146,19 @@ void main() {
     final env = Envelope.fromWav(wav(x, 22050))!;
     expect(env.duration.inMilliseconds, closeTo(1000, 40));
     expect(env.at(const Duration(milliseconds: 500)), greaterThan(0.3));
+  });
+
+  test('ملف مضغوط (IMA ADPCM) بينفك زي ما طلع من أداة التسجيل', () {
+    // ستين عيّنة من tools/voices/adpcm.py، وكيف لازم يرجعوا
+    final file = Uint8List.fromList([
+      82, 73, 70, 70, 88, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 20, 0, 0, 0, 17, 0, 1, 0, 192, 93, 0, 0, 236, 51, 0, 0, //
+      36, 0, 4, 0, 2, 0, 65, 0, 102, 97, 99, 116, 4, 0, 0, 0, 60, 0, 0, 0, 100, 97, 116, 97, 36, 0, 0, 0, 0, 0, 33, 0, //
+      32, 86, 36, 208, 207, 189, 155, 64, 85, 52, 35, 144, 205, 188, 187, 9, 66, 53, 35, 2, 169, 203, 187, 137, 40, 33, 18, 0, //
+      136, 136, 128, 128,
+    ]);
+    final pcm = Pcm.fromWav(file)!;
+    expect((pcm.samples.length, pcm.rate), (60, 24000));
+    expect([for (var i = 0; i < 60; i += 7) (pcm.samples[i] * 32768).round()], [0, 1444, -7423, 11652, -5723, -4263, 8443, -4476, 387]);
   });
 
   test('كل الأصوات بنفس العلو، وما في إشي بيتكسّر', () {
