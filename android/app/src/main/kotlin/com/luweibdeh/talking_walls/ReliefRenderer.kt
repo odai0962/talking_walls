@@ -1,6 +1,5 @@
 package com.luweibdeh.talking_walls
 
-import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLES30
 import java.nio.ByteBuffer
@@ -156,7 +155,7 @@ internal class ReliefRenderer {
     }
 
     /**
-     * x يمين، y لبرا الحيط، z لتحت (نفس محاور صورة ARCore).
+     * x يمين، y لبرا الحيط، z لتحت (محاور الحيط).
      * pitch موجب: الراس لتحت. yaw موجب: لليمين. roll موجب: مايل.
      * نفس الحساب بـ tools/relief_preview.py (rotation) وبالآيفون. النتيجة column-major.
      */
@@ -180,6 +179,7 @@ internal class ReliefRenderer {
         extentX: Float,
         extentZ: Float,
         a: FaceAnimator,
+        seen: FloatArray,
     ) {
         val m = (if (spec == null) flat else loaded[spec.asset]) ?: return
         val height = (spec?.depth ?: 0f) * extentX
@@ -216,7 +216,7 @@ internal class ReliefRenderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, m.mask)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, cameraTexture)
         GLES20.glUniform1i(u("u_Cam"), 0)
         GLES20.glUniform1i(u("u_Mask"), 1)
         GLES20.glUniformMatrix4fv(u("u_Mvp"), 1, false, mvp, 0)
@@ -237,6 +237,7 @@ internal class ReliefRenderer {
         val look = (if (spec == null) power else rise) * eyesFree
         GLES20.glUniform4f(u("u_Face"), a.eyeClose * power * eyesFree, a.gazeX * look, a.gazeY * look, a.mouth * power * mouthFree)
         GLES20.glUniform4f(u("u_Glint"), (spec?.glint ?: 0f) * a.talk * rise, a.glintPhase, spec?.lid ?: 0f, covered)
+        GLES20.glUniform4fv(u("u_Seen"), 1, seen, 0)
         GLES20.glUniform2f(u("u_Wind"), (spec?.wind ?: 0f) * extentX * a.gust, a.windPhase)
 
         val stride = ReliefMesh.FLOATS * 4

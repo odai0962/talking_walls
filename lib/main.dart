@@ -7,9 +7,11 @@ import 'config/wall_config.dart';
 import 'controller/walls_controller.dart';
 import 'screens/start_screen.dart';
 import 'ui/theme.dart';
+import 'util/crash_guard.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  CrashGuard.watch();
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   final session = await AudioSession.instance;
   await session.configure(const AudioSessionConfiguration(

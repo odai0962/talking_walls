@@ -175,9 +175,7 @@ final class WallsNativePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "checkSupport":
-      result(ARWorldTrackingConfiguration.isSupported ? "supported" : "unsupported")
-    case "requestInstall":
-      result("unsupported")
+      result(ARWorldTrackingConfiguration.isSupported)
     case "cameraPermission":
       switch AVCaptureDevice.authorizationStatus(for: .video) {
       case .authorized:

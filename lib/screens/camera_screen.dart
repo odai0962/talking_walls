@@ -118,7 +118,7 @@ class _CameraScreenState extends State<CameraScreen> {
     if (!c.faceVisible) {
       return c.mode == WallMode.storyPaused
           ? 'ضاعت الرسمة. رجّع الكاميرا عليها وبكمّل'
-          : 'وجّه الكاميرا على رسمة';
+          : c.arHelp ?? 'وجّه الكاميرا على رسمة';
     }
     if (c.mode == WallMode.restoring) return 'استنى... شوف شو كان مرسوم هون';
     return null;

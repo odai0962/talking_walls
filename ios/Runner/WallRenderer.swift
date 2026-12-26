@@ -99,6 +99,7 @@ private struct FigureV {
   var size: SIMD4<Float>
   var move: SIMD4<Float>
   var neck: SIMD4<Float>
+  var seen: SIMD4<Float>
 }
 
 private struct FigureF {
@@ -131,6 +132,8 @@ final class WallRenderer {
     var mvp: simd_float4x4
     var width: Float
     var height: Float
+    /// وين بتخلص الرسمة إذا الصورة مقصوصة (WallTracker.part).
+    var seen: SIMD4<Float>
     var wall: WallSpec
   }
 
@@ -369,7 +372,7 @@ final class WallRenderer {
     var v = FigureV(
       mvp: scene.mvp,
       headRot: WallRenderer.headRotation(pitch: a.headPitch * rise, yaw: a.headYaw * rise, roll: a.headRoll * rise),
-      size: SIMD4<Float>(size.x, size.y, size.z, wind), move: .zero, neck: neck)
+      size: SIMD4<Float>(size.x, size.y, size.z, wind), move: .zero, neck: neck, seen: scene.seen)
     // العيون بتترك مكانها المرسوم شوي شوي وهي طالعة
     let look: Float = (shape == nil ? power : rise) * eyesFree
     let lids: Float = a.eyeClose * power * eyesFree

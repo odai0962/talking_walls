@@ -11,8 +11,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
-import com.google.ar.core.ArCoreApk
-import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -206,8 +204,7 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "checkSupport" -> checkSupport(result, 0)
-            "requestInstall" -> requestInstall(result)
+            "checkSupport" -> result.success(WallCamera.available(activity))
             "cameraPermission" -> cameraPermission(result)
             "openSettings" -> {
                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
@@ -239,41 +236,6 @@ class WallsNativePlugin(private val activity: Activity, engine: FlutterEngine) :
                 result.success(null)
             }
             else -> result.notImplemented()
-        }
-    }
-
-    private fun checkSupport(result: MethodChannel.Result, attempt: Int) {
-        val availability = try {
-            ArCoreApk.getInstance().checkAvailability(activity)
-        } catch (e: Exception) {
-            result.success("unsupported")
-            return
-        }
-        if (availability.isTransient && attempt < 15) {
-            main.postDelayed({ checkSupport(result, attempt + 1) }, 200)
-            return
-        }
-        result.success(
-            when (availability) {
-                ArCoreApk.Availability.SUPPORTED_INSTALLED -> "supported"
-                ArCoreApk.Availability.SUPPORTED_APK_TOO_OLD,
-                ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED -> "needs_install"
-                else -> "unsupported"
-            },
-        )
-    }
-
-    private fun requestInstall(result: MethodChannel.Result) {
-        try {
-            when (ArCoreApk.getInstance().requestInstall(activity, true)) {
-                ArCoreApk.InstallStatus.INSTALLED -> result.success("installed")
-                ArCoreApk.InstallStatus.INSTALL_REQUESTED -> result.success("requested")
-                else -> result.success("unsupported")
-            }
-        } catch (e: UnavailableUserDeclinedInstallationException) {
-            result.success("declined")
-        } catch (e: Exception) {
-            result.success("unsupported")
         }
     }
 

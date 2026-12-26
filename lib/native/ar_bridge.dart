@@ -9,25 +9,21 @@ import 'package:flutter/widgets.dart';
 
 import '../config/wall_config.dart';
 
-/// الجسر مع كود الـ AR الأصلي (ARCore على أندرويد، ARKit على آيفون).
+/// الجسر مع كود الـ AR الأصلي (الكاميرا + المتعرّف تبعنا بـ native/wallvision).
 class ArBridge {
   static const _channel = MethodChannel('talking_walls/ar');
   static const _eventChannel = EventChannel('talking_walls/ar_events');
   static const viewType = 'talking_walls/ar_view';
 
   /// أحداث: {type: tracking, wall, tracked} / {type: ready, images} /
-  /// {type: warning, message} / {type: error, code, message}
+  /// {type: warning, message} / {type: error, code, message} /
+  /// {type: status, reason, wall, share, matches, fits, near, ms}
   static final Stream<Map<String, dynamic>> events = _eventChannel
       .receiveBroadcastStream()
       .map((e) => Map<String, dynamic>.from(e as Map));
 
-  /// supported / needs_install / unsupported
-  static Future<String> checkSupport() async =>
-      await _channel.invokeMethod<String>('checkSupport') ?? 'unsupported';
-
-  /// installed / requested / declined / unsupported
-  static Future<String> requestInstall() async =>
-      await _channel.invokeMethod<String>('requestInstall') ?? 'unsupported';
+  /// أندرويد: في كاميرا. آيفون: ARKit موجود (كل آيفون من 6s ولفوق).
+  static Future<bool> checkSupport() async => await _channel.invokeMethod<bool>('checkSupport') ?? false;
 
   static Future<bool> cameraPermission() async =>
       await _channel.invokeMethod<bool>('cameraPermission') ?? false;

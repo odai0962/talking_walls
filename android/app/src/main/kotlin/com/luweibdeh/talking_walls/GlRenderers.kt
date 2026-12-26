@@ -1,12 +1,10 @@
 package com.luweibdeh.talking_walls
 
 import android.graphics.Bitmap
-import android.opengl.GLES11Ext
+import android.media.Image
 import android.opengl.GLES20
 import android.opengl.GLES30
 import android.opengl.GLUtils
-import com.google.ar.core.Coordinates2d
-import com.google.ar.core.Frame
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -59,83 +57,204 @@ internal object Gl {
     }
 }
 
-/** بيرسم صورة الكاميرا كخلفية (نفس طريقة أمثلة ARCore الرسمية). */
-internal class BackgroundRenderer {
-    var textureId = -1
+/**
+ * صورة الكاميرا: بترفعها لكرت الشاشة، بتحوّلها لألوان عادية (textureId)، وبترسمها خلفية.
+ * نفس الصورة اللي WallTracker عرف منها مكان الحيط، فالوجه ما بيسبق الحيط ولا بيتأخر عنه.
+ */
+internal class CameraPicture {
+    var textureId = 0
         private set
-    private var program = 0
-    private var aPos = 0
-    private var aUv = 0
-    private val ndcQuad = Gl.floats(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
-    private val uvQuad = Gl.floats(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+    var width = 0
+        private set
+    var height = 0
+        private set
+
+    /** من إحداثيات الشاشة (-1..1، y لفوق) لمكان البكسل بصورة الكاميرا (0..1)، column-major. */
+    val ndcToUv = FloatArray(9)
+
+    /** ومن مكان البكسل (0..1) للشاشة: x = [0]u + [1]v + [2]، و y = [3]u + [4]v + [5]. */
+    val uvToNdc = FloatArray(6)
+
+    private var convert = 0
+    private var show = 0
+    private var luma = 0
+    private var chroma = 0
+    private var fbo = 0
+    private var memory: ByteBuffer? = null
+
+    /** الضو بس (بلا ألوان)، صف ورا صف بلا فراغات: للمتعرّف. */
+    val gray: ByteBuffer? get() = memory
+    private val corners = Gl.floats(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
 
     fun create() {
-        val ids = IntArray(1)
-        GLES20.glGenTextures(1, ids, 0)
-        textureId = ids[0]
-        val target = GLES11Ext.GL_TEXTURE_EXTERNAL_OES
-        GLES20.glBindTexture(target, textureId)
-        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        program = Gl.program(
-            """
-            attribute vec4 a_Position;
-            attribute vec2 a_TexCoord;
-            varying vec2 v_TexCoord;
+        width = 0
+        height = 0
+        val vs = """
+            #version 300 es
+            layout(location = 0) in vec2 a_Pos;
+            uniform mat3 u_Map;
+            out vec2 v_Uv;
             void main() {
-              gl_Position = a_Position;
-              v_TexCoord = a_TexCoord;
+              gl_Position = vec4(a_Pos, 0.0, 1.0);
+              v_Uv = (u_Map * vec3(a_Pos, 1.0)).xy;
             }
-            """.trimIndent(),
+        """.trimIndent()
+        convert = Gl.program(
+            vs,
             """
-            #extension GL_OES_EGL_image_external : require
-            precision mediump float;
-            varying vec2 v_TexCoord;
-            uniform samplerExternalOES sTexture;
+            #version 300 es
+            precision highp float;
+            uniform sampler2D u_Y;
+            uniform sampler2D u_C;
+            in vec2 v_Uv;
+            out vec4 o_Color;
             void main() {
-              gl_FragColor = texture2D(sTexture, v_TexCoord);
+              float y = texture(u_Y, v_Uv).r;
+              vec2 c = texture(u_C, v_Uv).rg - 0.50196;
+              o_Color = vec4(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x, 1.0);
             }
             """.trimIndent(),
         )
-        aPos = GLES20.glGetAttribLocation(program, "a_Position")
-        aUv = GLES20.glGetAttribLocation(program, "a_TexCoord")
+        show = Gl.program(
+            vs,
+            """
+            #version 300 es
+            precision mediump float;
+            uniform sampler2D u_Y;
+            in vec2 v_Uv;
+            out vec4 o_Color;
+            void main() { o_Color = vec4(texture(u_Y, v_Uv).rgb, 1.0); }
+            """.trimIndent(),
+        )
+        val ids = IntArray(3)
+        GLES20.glGenTextures(3, ids, 0)
+        luma = ids[0]
+        chroma = ids[1]
+        textureId = ids[2]
+        GLES20.glGenFramebuffers(1, ids, 0)
+        fbo = ids[0]
     }
 
-    fun draw(frame: Frame) {
-        if (frame.hasDisplayGeometryChanged()) {
-            ndcQuad.position(0)
-            uvQuad.position(0)
-            frame.transformCoordinates2d(
-                Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, ndcQuad,
-                Coordinates2d.TEXTURE_NORMALIZED, uvQuad,
-            )
-            ndcQuad.position(0)
-            uvQuad.position(0)
-        }
-        if (frame.timestamp == 0L) return
+    private fun storage(id: Int, format: Int, w: Int, h: Int) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES30.glTexStorage2D(GLES20.GL_TEXTURE_2D, 1, format, w, h)
+    }
 
+    /** false: الصورة ما انفهمت، وبتضل القديمة. */
+    fun upload(image: Image, viewW: Int, viewH: Int): Boolean {
+        val w = image.width
+        val h = image.height
+        if (w != width || h != height) {
+            if (width != 0) { // حجم جديد: التخزين ثابت، فبنعمل غيرهم
+                val old = intArrayOf(luma, chroma, textureId)
+                GLES20.glDeleteTextures(3, old, 0)
+                GLES20.glGenTextures(3, old, 0)
+                luma = old[0]
+                chroma = old[1]
+                textureId = old[2]
+            }
+            width = w
+            height = h
+            storage(luma, GLES30.GL_R8, w, h)
+            storage(chroma, GLES30.GL_RG8, w / 2, h / 2)
+            storage(textureId, GLES30.GL_RGBA8, w, h)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, textureId, 0,
+            )
+            memory = ByteBuffer.allocateDirect(w * h + (w / 2) * (h / 2) * 2)
+        }
+        val m = memory ?: return false
+        val y = image.planes[0]
+        val u = image.planes[1]
+        val v = image.planes[2]
+        if (!WallTracker.pack(y.buffer, y.rowStride, u.buffer, v.buffer, u.pixelStride, u.rowStride, w, h, m)) return false
+
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, luma)
+        m.position(0)
+        GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, w, h, GLES30.GL_RED, GLES20.GL_UNSIGNED_BYTE, m)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, chroma)
+        m.position(w * h)
+        GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, w / 2, h / 2, GLES30.GL_RG, GLES20.GL_UNSIGNED_BYTE, m)
+        m.position(0)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+        GLES20.glViewport(0, 0, w, h)
+        GLES20.glUseProgram(convert)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(convert, "u_Y"), 0)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(convert, "u_C"), 1)
+        quad(convert, floatArrayOf(0.5f, 0f, 0f, 0f, 0.5f, 0f, 0.5f, 0.5f, 1f))
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, viewW, viewH)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        return true
+    }
+
+    /** الصورة بتعبّي الشاشة، والزايد من الأطراف بينقص. turn: لفّة الصورة مع عقارب الساعة. */
+    fun fit(turn: Int, viewW: Int, viewH: Int) {
+        if (width == 0) return
+        val side = turn % 180 != 0
+        val w = (if (side) height else width).toFloat()
+        val h = (if (side) width else height).toFloat()
+        val s = maxOf(viewW / w, viewH / h)
+        val sx = 2f * w * s / viewW
+        val sy = -2f * h * s / viewH
+        val r = when (turn) {
+            90 -> floatArrayOf(0f, -1f, 1f, 0f)
+            180 -> floatArrayOf(-1f, 0f, 0f, -1f)
+            270 -> floatArrayOf(0f, 1f, -1f, 0f)
+            else -> floatArrayOf(1f, 0f, 0f, 1f)
+        }
+        uvToNdc[0] = sx * r[0]
+        uvToNdc[1] = sx * r[1]
+        uvToNdc[2] = -0.5f * sx * (r[0] + r[1])
+        uvToNdc[3] = sy * r[2]
+        uvToNdc[4] = sy * r[3]
+        uvToNdc[5] = -0.5f * sy * (r[2] + r[3])
+        ndcToUv[0] = r[0] / sx
+        ndcToUv[1] = r[1] / sx
+        ndcToUv[2] = 0f
+        ndcToUv[3] = r[2] / sy
+        ndcToUv[4] = r[3] / sy
+        ndcToUv[5] = 0f
+        ndcToUv[6] = 0.5f
+        ndcToUv[7] = 0.5f
+        ndcToUv[8] = 1f
+    }
+
+    fun draw() {
+        if (width == 0) return
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+        GLES20.glUseProgram(show)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(show, "u_Y"), 0)
+        quad(show, ndcToUv)
+    }
+
+    private fun quad(program: Int, map: FloatArray) {
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDepthMask(false)
         GLES20.glDisable(GLES20.GL_BLEND)
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, ndcQuad)
-        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, uvQuad)
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glEnableVertexAttribArray(aUv)
+        GLES20.glUniformMatrix3fv(GLES20.glGetUniformLocation(program, "u_Map"), 1, false, map, 0)
+        GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, corners)
+        GLES20.glEnableVertexAttribArray(0)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        GLES20.glDisableVertexAttribArray(aPos)
-        GLES20.glDisableVertexAttribArray(aUv)
+        GLES20.glDisableVertexAttribArray(0)
         GLES20.glDepthMask(true)
     }
 }
 
 /**
  * بيرسم مربع عليه صورة (عين، تم، إيد) نايم على سطح الرسمة.
- * المربع بمستوى XZ (Y هو العمودي على الحيط)، وهاد نفس اتجاه صورة ARCore:
+ * المربع بمستوى XZ (Y هو العمودي على الحيط)، نفس محاور الحيط:
  * X لليمين وZ لتحت الصورة.
  */
 internal class QuadRenderer {
@@ -216,34 +335,5 @@ internal class QuadRenderer {
         GLES20.glDisableVertexAttribArray(aPos)
         GLES20.glDisableVertexAttribArray(aUv)
         GLES20.glDisable(GLES20.GL_BLEND)
-    }
-}
-
-/** تحويل من إحداثيات الشاشة (NDC) لإحداثيات صورة الكاميرا، بيتحدّث كل فريم. */
-internal class CameraMapping {
-    private val ndcPts = Gl.floats(0f, 0f, 1f, 0f, 0f, 1f)
-    private val uvPts = Gl.floats(0f, 0f, 0f, 0f, 0f, 0f)
-    val ndcToUv = FloatArray(9)
-
-    /** لازم ينعمل كل فريم قبل الرسم: الشاشة ممكن تلف أو تتغير. */
-    fun update(frame: Frame) {
-        ndcPts.position(0)
-        uvPts.position(0)
-        frame.transformCoordinates2d(
-            Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES, ndcPts,
-            Coordinates2d.TEXTURE_NORMALIZED, uvPts,
-        )
-        val u0 = uvPts.get(0)
-        val v0 = uvPts.get(1)
-        // الأعمدة (column-major): uv = A * ndc + b
-        ndcToUv[0] = uvPts.get(2) - u0
-        ndcToUv[1] = uvPts.get(3) - v0
-        ndcToUv[2] = 0f
-        ndcToUv[3] = uvPts.get(4) - u0
-        ndcToUv[4] = uvPts.get(5) - v0
-        ndcToUv[5] = 0f
-        ndcToUv[6] = u0
-        ndcToUv[7] = v0
-        ndcToUv[8] = 1f
     }
 }

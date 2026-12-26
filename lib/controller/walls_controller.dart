@@ -77,6 +77,14 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
   String? activeId;
   bool faceVisible = false;
   WallMode mode = WallMode.searching;
+
+  /// آخر تقرير من الكاميرا (لشاشة المطوّر).
+  String arStatus = '';
+
+  /// كيف نساعد الشخص إذا الرسمة ما انعرفت (null = التعليمات العادية بتكفي).
+  String? arHelp;
+  DateTime? _lookingSince;
+  String _cameraState = '';
   bool arReady = false;
   int arImages = 0;
   String? arError;
@@ -320,6 +328,8 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
         _log('الكاميرا جاهزة ($arImages صورة مرجع)');
         if (arImages == 0) arError = 'ولا صورة مرجع اشتغلت. شوف شاشة المطوّر.';
         notifyListeners();
+      case 'status':
+        _onStatus(e);
       case 'warning':
         _log('تنبيه: ${e['message']}');
         notifyListeners();
@@ -330,9 +340,47 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// كل نص ثانية من الكاميرا: شو شايفة، وليش يمكن ما عرفت الرسمة.
+  void _onStatus(Map<String, dynamic> e) {
+    final fits = (e['fits'] as num?)?.toInt() ?? 0;
+    final near = config.wall(e['near'] as String?)?.name;
+    arStatus = e['wall'] != null
+        ? 'راكب ${(100 * ((e['share'] as num?) ?? 0)).round()}٪ من النقاط'
+        : 'أقرب إشي: ${near ?? '-'} · راكب $fits من ${e['matches']} · ${e['ms']} ms';
+    final state = '${e['reason']}';
+    if (state != _cameraState) {
+      _cameraState = state;
+      _log('الكاميرا: $state');
+    }
+
+    final searching = e['wall'] == null && !faceVisible;
+    if (!searching) {
+      _lookingSince = null;
+    } else {
+      _lookingSince ??= DateTime.now();
+    }
+    final waited = _lookingSince == null ? Duration.zero : DateTime.now().difference(_lookingSince!);
+    final names = [for (final w in config.walls) if (w.images.isNotEmpty) w.name];
+    final help = searching ? helpFor(waited, e['reason'] as String?, fits, names) : null;
+    if (help != arHelp || devOverlay) {
+      arHelp = help;
+      notifyListeners();
+    }
+  }
+
+  /// الجملة اللي بتساعد: أول إشي مشكلة الكاميرا، بعدين قديش قرّبنا نعرفها، بعدين الوقت.
+  @visibleForTesting
+  static String? helpFor(Duration waited, String? reason, int fits, List<String> names) {
+    if (reason == 'insufficient_light') return 'الدنيا عتمة. ضوّي على الرسمة شوي';
+    if (reason == 'excessive_motion') return 'عمهلك... ثبّت التلفون شوي';
+    if (waited < const Duration(seconds: 4)) return null;
+    if (fits >= 5) return 'قرّبت أعرفها... قرّب شوي على الوجه';
+    if (waited < const Duration(seconds: 12)) return 'خلّي وجه الرسمة يعبّي الشاشة، وثبّت التلفون';
+    return 'هاي الرسمة مش من اللي بعرفهم. بعرف: ${names.join('، ')}';
+  }
+
   String _arErrorText(String? code, String? message) => switch (code) {
-        'arcore_missing' => 'لازم تنزّل "Google Play Services for AR" من المتجر.',
-        'unsupported' => 'هاد الموبايل ما بيدعم الواقع المعزّز (AR).',
+        'tracker' => 'التعرّف على الرسومات ما اشتغل على هاد الموبايل. ابعتلنا صورة هالشاشة: $message',
         'camera_unavailable' => 'الكاميرا مش متاحة. سكّر أي تطبيق تاني بيستخدمها.',
         _ => 'مشكلة بالكاميرا: ${message ?? code}',
       };

@@ -22,6 +22,7 @@ FIGURE_V = '''layout(set = 0, binding = 0) uniform FigureV {
   vec4 size;
   vec4 u_Move;
   vec4 neck;
+  vec4 u_Seen;
 };
 #define u_HeadRot mat3(headRot)
 #define u_Size size.xyz

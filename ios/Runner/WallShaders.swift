@@ -14,6 +14,7 @@ enum WallShaders {
         float4 size;
         float4 u_Move;
         float4 neck;
+        float4 u_Seen;
     };
 
     struct figure_vertex_main_out
@@ -36,41 +37,43 @@ enum WallShaders {
         figure_vertex_main_out out = {};
         float3 _40 = float3((in.a_Uv.x - 0.5) * _25.size.x, 0.0, (in.a_Uv.y - 0.5) * _25.size.y);
         out.v_Uv = in.a_Uv;
-        float3 _265;
+        float2 _72 = smoothstep(_25.u_Seen.xy, _25.u_Seen.xy + float2(0.119999997317790985107421875), in.a_Uv) * (float2(1.0) - smoothstep(_25.u_Seen.zw - float2(0.119999997317790985107421875), _25.u_Seen.zw, in.a_Uv));
+        float _79 = _72.x * _72.y;
+        float3 _312;
         if (_25.u_Move.z > 0.5)
         {
-            float _67 = 1.0 - in.a_Shape.y;
-            float3 _258 = _40;
-            _258.y = ((in.a_Shape.x * _25.size.z) * _25.u_Move.x) * (1.0 + (_25.u_Move.y * _67));
-            float3 _101 = mix(_258, (float3x3(_25.headRot[0].xyz, _25.headRot[1].xyz, _25.headRot[2].xyz) * (_258 - _25.neck.xyz)) + _25.neck.xyz, float3(in.a_Shape.y));
+            float _102 = 1.0 - in.a_Shape.y;
+            float3 _305 = _40;
+            _305.y = (((in.a_Shape.x * _25.size.z) * _25.u_Move.x) * (1.0 + (_25.u_Move.y * _102))) * _79;
+            float3 _138 = mix(_305, (float3x3(_25.headRot[0].xyz, _25.headRot[1].xyz, _25.headRot[2].xyz) * (_305 - _25.neck.xyz)) + _25.neck.xyz, float3(in.a_Shape.y * _79));
             out.v_Fill = float3(0.0);
-            out.v_Shade = 1.0 + ((in.a_Shape.w * _25.u_Move.w) * _25.u_Move.x);
-            float3 _266;
+            out.v_Shade = 1.0 + (((in.a_Shape.w * _25.u_Move.w) * _25.u_Move.x) * _79);
+            float3 _313;
             if (_25.size.w > 0.0)
             {
-                float _138 = (_67 * smoothstep(0.07999999821186065673828125, 0.4000000059604644775390625, in.a_Shape.x)) * _25.u_Move.x;
-                float _155 = ((11.0 * in.a_Uv.x) + (6.0 * in.a_Uv.y)) - _25.neck.w;
-                float _174 = ((17.0 * in.a_Uv.x) - (9.0 * in.a_Uv.y)) - (2.0 * _25.neck.w);
-                float3 _261 = _101;
-                _261.y = _101.y + ((_25.size.w * _138) * (sin(_155) + (0.3499999940395355224609375 * sin(_174))));
-                float _205 = cos(_155);
-                _261.x = _101.x + (((0.4000000059604644775390625 * _25.size.w) * _138) * _205);
-                out.v_Shade += ((0.070000000298023223876953125 * _138) * (_205 + (0.3499999940395355224609375 * cos(_174))));
-                _266 = _261;
+                float _179 = ((_102 * smoothstep(0.07999999821186065673828125, 0.4000000059604644775390625, in.a_Shape.x)) * _25.u_Move.x) * _79;
+                float _196 = ((11.0 * in.a_Uv.x) + (6.0 * in.a_Uv.y)) - _25.neck.w;
+                float _215 = ((17.0 * in.a_Uv.x) - (9.0 * in.a_Uv.y)) - (2.0 * _25.neck.w);
+                float3 _308 = _138;
+                _308.y = _138.y + ((_25.size.w * _179) * (sin(_196) + (0.3499999940395355224609375 * sin(_215))));
+                float _246 = cos(_196);
+                _308.x = _138.x + (((0.4000000059604644775390625 * _25.size.w) * _179) * _246);
+                out.v_Shade += ((0.070000000298023223876953125 * _179) * (_246 + (0.3499999940395355224609375 * cos(_215))));
+                _313 = _308;
             }
             else
             {
-                _266 = _101;
+                _313 = _138;
             }
-            _265 = _266;
+            _312 = _313;
         }
         else
         {
-            out.v_Fill = float3(in.a_Fill, smoothstep(0.0599999986588954925537109375, 0.2199999988079071044921875, in.a_Shape.x));
-            out.v_Shade = 1.0 - ((in.a_Shape.z * 0.4199999868869781494140625) * _25.u_Move.x);
-            _265 = _40;
+            out.v_Fill = float3(in.a_Fill, smoothstep(0.0599999986588954925537109375, 0.2199999988079071044921875, in.a_Shape.x) * _79);
+            out.v_Shade = 1.0 - (((in.a_Shape.z * 0.4199999868869781494140625) * _25.u_Move.x) * _79);
+            _312 = _40;
         }
-        out.gl_Position = _25.u_Mvp * float4(_265, 1.0);
+        out.gl_Position = _25.u_Mvp * float4(_312, 1.0);
         return out;
     }
     """

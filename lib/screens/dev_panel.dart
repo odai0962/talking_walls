@@ -19,6 +19,7 @@ class DevPanel extends StatelessWidget {
       'الكاميرا: ${c.arReady ? 'جاهزة (${c.arImages} صورة مرجع)' : 'لسا'}',
       if (c.arError != null) 'خطأ الكاميرا: ${c.arError}',
       'شايف هلق: ${tracked.isEmpty ? '-' : tracked}',
+      if (c.arStatus.isNotEmpty) 'التعرّف: ${c.arStatus}',
       'النشط: ${c.active?.name ?? '-'} · ${c.mode.name} · ظاهر: ${c.faceVisible}',
       'العقل المحلي: ${s.localBrain.name} · ${c.brain.state.name}${c.brain.error != null ? ' · ${c.brain.error}' : ''}',
       if (s.brain == 'claude') 'Claude: ${s.claudeModel} (${s.claudeEffort}) · المفتاح: ${c.claude.isConfigured ? 'موجود' : 'ناقص'}',

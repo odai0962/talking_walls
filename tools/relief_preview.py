@@ -89,9 +89,6 @@ class Relief:
             vs = f.read()
         with open(shader + '.frag', encoding='utf-8') as f:
             fs = f.read()
-        # على الكمبيوتر الكاميرا صورة عادية. هاد الفرق الوحيد عن الموبايل
-        fs = fs.replace('#extension GL_OES_EGL_image_external_essl3 : require\n', '')
-        fs = fs.replace('precision highp samplerExternalOES;\n', '').replace('samplerExternalOES', 'sampler2D')
         self.prog = self.ctx.program(vertex_shader=vs, fragment_shader=fs)
         vbo, ibo = self.ctx.buffer(data.tobytes()), self.ctx.buffer(idx.tobytes())
         self.vao = self.ctx.vertex_array(self.prog, [(vbo, '2f 4f 2f', 'a_Uv', 'a_Shape', 'a_Fill')], ibo)
@@ -139,6 +136,7 @@ class Relief:
             p['u_Mvp'].write(np.float32(mvp).T.tobytes())
             p['u_MvpF'].write(np.float32(mvp).T.tobytes())
             p['u_Size'], p['u_SizeF'] = size3, size3
+            p['u_Seen'] = s.get('seen', (-1, -1, 2, 2))
             p['u_NdcToUv'].write(ndc_to_uv.T.tobytes())
             p['u_HeadRot'].write(np.float32(rotation(*(a * rise for a in s.get('head', (0, 0, 0))))).T.tobytes())
             p['u_Neck'] = ((neck[0] - 0.5) * size3[0], 0.25 * size3[2] * rise, (neck[1] - 0.5) * size3[1])

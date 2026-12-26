@@ -27,6 +27,20 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_STL=c++_static"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            // ويندوز بيوقف عند ٢٦٠ حرف للمسار. إذا مجلد المشروع مساره طويل: flutter build apk -P cxxDir=C:/tw
+            (project.findProperty("cxxDir") as String?)?.let { buildStagingDirectory = file(it) }
+        }
     }
 
     buildTypes {
@@ -46,9 +60,4 @@ kotlin {
 
 flutter {
     source = "../.."
-}
-
-dependencies {
-    // ARCore: التعرّف على صور الجداريات وتتبّعها (Augmented Images)
-    implementation("com.google.ar:core:1.58.0")
 }

@@ -20,7 +20,6 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
   bool _busy = false;
   String? _message;
   bool _offerSettings = false;
-  bool _waitingInstall = false;
 
   @override
   void initState() {
@@ -36,11 +35,8 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // رجع من تنزيل خدمة الـ AR أو من الإعدادات: بنجرّب كمان مرة
-    if (state == AppLifecycleState.resumed && (_waitingInstall || _offerSettings) && !_busy) {
-      _waitingInstall = false;
-      _wake();
-    }
+    // رجع من الإعدادات: بنجرّب كمان مرة
+    if (state == AppLifecycleState.resumed && _offerSettings && !_busy) _wake();
   }
 
   void _show(String message, {bool settings = false}) {
@@ -58,22 +54,8 @@ class _StartScreenState extends State<StartScreen> with WidgetsBindingObserver {
       _offerSettings = false;
     });
     try {
-      var support = await ArBridge.checkSupport();
-      if (support == 'needs_install') {
-        final r = await ArBridge.requestInstall();
-        if (r == 'installed') {
-          support = 'supported';
-        } else if (r == 'requested') {
-          _waitingInstall = true;
-          _show('نزّل "Google Play Services for AR" من المتجر، وبعدين ارجع هون.');
-          return;
-        } else if (r == 'declined') {
-          _show('من غير خدمة الـ AR ما بتقدر الحيطان تحكي. اكبس الزر كمان مرة لتنزّلها.');
-          return;
-        }
-      }
-      if (support != 'supported') {
-        _show('هاد الموبايل ما بيدعم الواقع المعزّز (AR)، فما بقدر أصحّي الحيطان عليه.');
+      if (!await ArBridge.checkSupport()) {
+        _show('ما لقيت كاميرا بتشتغل على هاد الموبايل، فما بقدر أصحّي الحيطان عليه.');
         return;
       }
       final camera = await ArBridge.cameraPermission();

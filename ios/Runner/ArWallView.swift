@@ -189,8 +189,8 @@ final class FaceAnimator {
   }
 }
 
-/// شاشة الكاميرا: ARKit بيدوّر على صور المرجع، ولما يلاقي الحيط النشط بنرسم
-/// فوقه الرسمة وهي طالعة وبتحكي. الرسم كله بـ WallRenderer (Metal).
+/// شاشة الكاميرا: ARKit بيعطينا صورة الكاميرا، و WallTracker بيعرف الحيط ومكانه من نفس
+/// الصورة اللي رح تنعرض، وبنرسم فوقه الرسمة وهي طالعة وبتحكي. الرسم كله بـ WallRenderer (Metal).
 /// كل إشي هون على الخيط الرئيسي، إلا تجهيز الملفات أول مرة.
 final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessionDelegate {
   private let metalView: MTKView
@@ -198,23 +198,19 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
   private weak var plugin: WallsNativePlugin?
   private var renderer: WallRenderer?
   private var prepared = false
-  private var imageToWall: [String: String] = [:]
-  private var referenceImages = Set<ARReferenceImage>()
-  private var lastTracked: [UUID: TimeInterval] = [:]
   private var tracked: [String: Bool] = [:]
   private let animator = FaceAnimator()
 
-  // مكان الحيط بينعّم مع الوقت: بالـ 3D أي رجفة صغيرة بتبيّن
-  private struct Steady {
-    var anchor: UUID
-    var wall: String
-    var position: SIMD3<Float>
-    var rotation: simd_quatf
-    var width: Float
-    var height: Float
-    var time: TimeInterval
-  }
-  private var steady: Steady?
+  // وين الحيط: المتعرّف، وآخر جواب منه
+  private var tracker: WallTracker?
+  private var trackerWalls: [WallSpec] = []
+  private var shapes: [String: Float] = [:]  // طول صورة المرجع على عرضها
+  private var seen: WallSpec?
+  private var shown: String?
+  private var frameTime: TimeInterval = 0
+  private var reportedAt: TimeInterval = 0
+  private var lastTurn: simd_float3x3?
+  private var lens: [Float] = [1, 1, 0, 0]
 
   init(frame: CGRect, plugin: WallsNativePlugin?) {
     metalView = MTKView(frame: frame, device: MTLCreateSystemDefaultDevice())
@@ -257,9 +253,10 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
     guard let plugin = plugin, let renderer = renderer else { return }
     let walls = plugin.walls
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      var refs = Set<ARReferenceImage>()
-      var map: [String: String] = [:]
-      for wall in walls {
+      let made = WallTracker()
+      var ratios: [String: Float] = [:]
+      var count = 0
+      for (index, wall) in walls.enumerated() {
         for part in wall.parts where !part.isWarp {
           if let image = plugin.loadImage(part.asset), let cg = ArWallView.cgImage(image, maxDim: 1024, opaque: false) {
             renderer.loadSticker(part.asset, image: cg)
@@ -270,42 +267,34 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
         {
           plugin.sendWarning("ملف العمق \(relief.asset) مش مزبوط، الرسمة رح تضل مستوية")
         }
-        for (index, spec) in wall.images.enumerated() {
+        for spec in wall.images {
           guard let image = plugin.loadImage(spec.asset),
             let cg = ArWallView.cgImage(image, maxDim: 1280, opaque: true)
           else { continue }
-          let width = spec.widthMeters > 0 ? spec.widthMeters : 1.0
-          let ref = ARReferenceImage(cg, orientation: .up, physicalWidth: width)
-          let name = "\(wall.id)#\(index)"
-          ref.name = name
-          ref.validate { error in
-            if let error = error {
-              plugin.sendWarning(
-                "صورة المرجع \(spec.asset) ممكن ما تنعرف منيح: \(error.localizedDescription)")
-            }
+          if made.add(wall: index, picture: cg) {
+            count += 1
+            ratios[wall.id] = Float(cg.height) / Float(cg.width)
+          } else {
+            plugin.sendWarning("صورة المرجع \(spec.asset) ما فيها تفاصيل كفاية للتعرّف عليها")
           }
-          refs.insert(ref)
-          map[name] = wall.id
         }
       }
-      let foundImages = refs
-      let foundWalls = map
+      let foundShapes = ratios
+      let foundImages = count
       DispatchQueue.main.async {
         guard let self = self else { return }
-        self.imageToWall = foundWalls
-        self.referenceImages = foundImages
+        self.shapes = foundShapes
+        self.trackerWalls = walls
+        self.tracker = made
         self.prepared = true
         self.runSession(reset: true)
-        plugin.sendEvent(["type": "ready", "images": foundImages.count])
+        plugin.sendEvent(["type": "ready", "images": foundImages])
       }
     }
   }
 
   private func runSession(reset: Bool) {
     let config = ARWorldTrackingConfiguration()
-    config.detectionImages = referenceImages
-    config.maximumNumberOfTrackedImages = 2
-    config.automaticImageScaleEstimationEnabled = true
     config.isAutoFocusEnabled = true
     config.planeDetection = []
     let options: ARSession.RunOptions = reset ? [.resetTracking, .removeExistingAnchors] : []
@@ -323,8 +312,11 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
       plugin?.sendEvent(["type": "tracking", "wall": id, "tracked": false])
     }
     tracked.removeAll()
-    lastTracked.removeAll()
-    steady = nil
+    seen = nil
+    shown = nil
+    lastTurn = nil
+    frameTime = 0
+    tracker?.reset()
   }
 
   private nonisolated static func cgImage(_ image: UIImage, maxDim: CGFloat, opaque: Bool) -> CGImage? {
@@ -350,47 +342,82 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
   func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
   func draw(in view: MTKView) {
-    guard prepared, let plugin = plugin, let renderer = renderer, let frame = session.currentFrame else { return }
-    let anchors = frame.anchors.compactMap { $0 as? ARImageAnchor }
+    guard prepared, let plugin = plugin, let renderer = renderer, let tracker = tracker,
+      let frame = session.currentFrame
+    else { return }
     let now = frame.timestamp
-    reportTracking(anchors, now: now, plugin: plugin)
+    look(frame, tracker: tracker)
+    reportTracking(plugin, tracker: tracker)
+    report(frame, plugin: plugin, tracker: tracker)
 
     let state = plugin.face.values
-    let wall = plugin.walls.first { $0.id == state.wallId }
-    let anchor = wall.flatMap { best(anchors, wall: $0.id) }
-    if let wall = wall, let anchor = anchor {
-      follow(anchor, wall: wall.id, camera: frame.camera.transform, now: now)
-    } else {
-      steady = nil
+    var wall: WallSpec? = nil
+    if let s = seen, s.id == state.wallId { wall = s }
+    if wall == nil || wall?.id != shown {
+      shown = wall?.id
       animator.resetRelief()
     }
+    if let wall = wall { stand(wall, tracker.pose) }
     var shape: ReliefSpec? = nil
-    if steady != nil, let relief = wall?.relief, renderer.hasRelief(relief.asset) { shape = relief }
+    if let relief = wall?.relief, renderer.hasRelief(relief.asset) { shape = relief }
     animator.update(now: now, state: state, relief: shape)
 
     let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
     var scene: WallRenderer.Scene? = nil
-    if let wall = wall, let place = steady, animator.vis > 0.001 || animator.rise > 0 {
-      var model = simd_float4x4(place.rotation)
-      model.columns.3 = SIMD4<Float>(place.position, 1)
-      let projection = frame.camera.projectionMatrix(
-        for: orientation, viewportSize: view.bounds.size, zNear: 0.05, zFar: 300)
-      let viewMatrix = frame.camera.viewMatrix(for: orientation)
+    if let wall = wall, animator.vis > 0.001 || animator.rise > 0 {
+      let width = ArWallView.width(of: wall)
+      let height: Float = width * (shapes[wall.id] ?? 1)
+      let onScreen = projection(frame, orientation: orientation, viewport: view.bounds.size)
+      let place = ArWallView.placement(tracker.pose, width: width)
+      let part = SIMD4<Float>(tracker.part[0], tracker.part[1], tracker.part[2], tracker.part[3])
       scene = WallRenderer.Scene(
-        mvp: simd_mul(projection, simd_mul(viewMatrix, model)), width: place.width, height: place.height, wall: wall)
+        mvp: simd_mul(onScreen, place), width: width, height: height, seen: part, wall: wall)
     }
     renderer.draw(in: view, frame: frame, orientation: orientation, scene: scene, animator: animator)
   }
 
-  /// مين من الحيطان شايفينه هلق.
-  private func reportTracking(_ anchors: [ARImageAnchor], now: TimeInterval, plugin: WallsNativePlugin) {
-    var seen = Set<String>()
-    for anchor in anchors where anchor.isTracked {
-      lastTracked[anchor.identifier] = now
-      if let name = anchor.referenceImage.name, let id = imageToWall[name] { seen.insert(id) }
+  /// صورة الكاميرا للمتعرّف. الشاشة أسرع من الكاميرا، فكل صورة مرة وحدة.
+  private func look(_ frame: ARFrame, tracker: WallTracker) {
+    if frame.timestamp == frameTime { return }
+    frameTime = frame.timestamp
+    let k = frame.camera.intrinsics
+    lens = [k.columns.0.x, k.columns.1.y, k.columns.2.x, k.columns.2.y]
+    // قديش لفّ التلفون من آخر صورة: بيساعد إذا الحركة سريعة
+    var turn: [Float]? = nil
+    var tracking = false
+    if case .normal = frame.camera.trackingState { tracking = true }
+    if tracking {
+      let m = frame.camera.transform
+      let turned = simd_float3x3(
+        SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z),
+        SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+        SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+      if let old = lastTurn { turn = ArWallView.difference(old, turned) }
+      lastTurn = turned
+    } else {
+      lastTurn = nil
     }
-    for wall in plugin.walls {
-      let isTracked = seen.contains(wall.id)
+    let index = tracker.look(frame.capturedImage, lens: lens, turn: turn)
+    seen = trackerWalls.indices.contains(index) ? trackerWalls[index] : nil
+  }
+
+  /// من لفّة الكاميرا القديمة والجديدة (بمحاور ARKit) للفرق بمحاور الصورة (y لتحت، z لقدّام)، صف صف.
+  private static func difference(_ old: simd_float3x3, _ now: simd_float3x3) -> [Float] {
+    let d = simd_mul(now.transpose, old)
+    let flip: [Float] = [1, -1, -1]
+    var out = [Float](repeating: 0, count: 9)
+    for row in 0..<3 {
+      for column in 0..<3 {
+        out[row * 3 + column] = d[column][row] * flip[row] * flip[column]
+      }
+    }
+    return out
+  }
+
+  /// مين من الحيطان شايفينه هلق.
+  private func reportTracking(_ plugin: WallsNativePlugin, tracker: WallTracker) {
+    for wall in trackerWalls {
+      let isTracked = seen?.id == wall.id && !tracker.guessing
       if (tracked[wall.id] ?? false) != isTracked {
         tracked[wall.id] = isTracked
         plugin.sendEvent(["type": "tracking", "wall": wall.id, "tracked": isTracked])
@@ -398,49 +425,75 @@ final class ArWallView: NSObject, FlutterPlatformView, MTKViewDelegate, ARSessio
     }
   }
 
-  /// إذا للحيط أكثر من صورة مرجع، بنرسم على وحدة بس: اللي شايفينها هلق، أو آخر وحدة.
-  private func best(_ anchors: [ARImageAnchor], wall: String) -> ARImageAnchor? {
-    let mine = anchors.filter { imageToWall[$0.referenceImage.name ?? ""] == wall }
-    if let current = steady, let same = mine.first(where: { $0.identifier == current.anchor }), same.isTracked {
-      return same
-    }
-    return mine.max { (lastTracked[$0.identifier] ?? 0) < (lastTracked[$1.identifier] ?? 0) }
+  /// كل نص ثانية: شو الكاميرا شايفة، عشان الشاشة تعرف تساعد الشخص، وشاشة المطوّر تبيّن السبب.
+  private func report(_ frame: ARFrame, plugin: WallsNativePlugin, tracker: WallTracker) {
+    if frame.timestamp - reportedAt < 0.5 { return }
+    reportedAt = frame.timestamp
+    var reason = "none"
+    if case .limited(.excessiveMotion) = frame.camera.trackingState { reason = "excessive_motion" }
+    if let light = frame.lightEstimate, light.ambientIntensity < 80 { reason = "insufficient_light" }
+    let near = Int(tracker.search[2])
+    let nearId: String? = trackerWalls.indices.contains(near) ? trackerWalls[near].id : nil
+    let event: [String: Any] = [
+      "type": "status",
+      "reason": reason,
+      "wall": (seen?.id as Any?) ?? NSNull(),
+      "share": Double(tracker.pose[12]),
+      "matches": Int(tracker.search[0]),
+      "fits": Int(tracker.search[1]),
+      "near": (nearId as Any?) ?? NSNull(),
+      "ms": Int(tracker.search[3]),
+    ]
+    plugin.sendEvent(event)
   }
 
-  private func follow(_ anchor: ARImageAnchor, wall: String, camera: simd_float4x4, now: TimeInterval) {
-    let size = anchor.referenceImage.physicalSize
-    let scale = anchor.estimatedScaleFactor
-    let width = Float(size.width * scale)
-    let height = Float(size.height * scale)
-    let t = anchor.transform.columns.3
-    let position = SIMD3<Float>(t.x, t.y, t.z)
-    let rotation = simd_quatf(anchor.transform)
+  /// عرض الرسمة بالمتر. تقريبي: كل إشي بيكبر ويصغر معه، فالصورة على شاشة بتطلع مزبوطة كمان.
+  private static func width(of wall: WallSpec) -> Float {
+    let known = Float(wall.images.first?.widthMeters ?? 0)
+    return known > 0 ? known : 3
+  }
 
-    if steady?.wall != wall { animator.resetRelief() }
-    if var s = steady, s.wall == wall, s.anchor == anchor.identifier,
-      simd_distance(s.position, position) < 0.12 * width,
-      abs(simd_dot(s.rotation.vector, rotation.vector)) > 0.996
-    {
-      let dt = Float(min(max(now - s.time, 0), 0.1))
-      let k: Float = min(1, dt * 6)
-      s.position += (position - s.position) * k
-      s.rotation = simd_slerp(s.rotation, rotation, k)
-      s.width += (width - s.width) * k
-      s.height += (height - s.height) * k
-      s.time = now
-      steady = s
-    } else {
-      // أول مرة، أو ARKit صحّح حاله كتير مرة وحدة: بننقل فوراً
-      steady = Steady(
-        anchor: anchor.identifier, wall: wall, position: position, rotation: rotation, width: width,
-        height: height, time: now)
-    }
-    guard let s = steady else { return }
-    // مكان الكاميرا بالنسبة للحيط: x يمين، y لبرا، z لتحت
-    let c = camera.columns.3
-    let eye = s.rotation.inverse.act(SIMD3<Float>(c.x, c.y, c.z) - s.position)
-    let out = max(eye.y, 0.05)
-    animator.look(x: eye.x, out: out, z: eye.z)
+  /// وين الشخص واقف بالنسبة للحيط: x يمين، y لبرا، z لتحت.
+  private func stand(_ wall: WallSpec, _ p: [Float]) {
+    let width = ArWallView.width(of: wall)
+    let x: Float = -(p[0] * p[3] + p[4] * p[7] + p[8] * p[11])
+    let down: Float = -(p[1] * p[3] + p[5] * p[7] + p[9] * p[11])
+    let into: Float = -(p[2] * p[3] + p[6] * p[7] + p[10] * p[11])
+    animator.look(x: x * width, out: max(-into * width, 0.05), z: down * width)
+  }
+
+  /// من نقطة على الحيط (x يمين، y لبرا، z لتحت، بالمتر) لمحاور الكاميرا.
+  private static func placement(_ p: [Float], width: Float) -> simd_float4x4 {
+    let x = SIMD4<Float>(p[0], p[4], p[8], 0)
+    let out = SIMD4<Float>(-p[2], -p[6], -p[10], 0)
+    let down = SIMD4<Float>(p[1], p[5], p[9], 0)
+    let at = SIMD4<Float>(p[3] * width, p[7] * width, p[11] * width, 1)
+    return simd_float4x4(x, out, down, at)
+  }
+
+  /// من محاور الكاميرا للشاشة، بنفس القصّة اللي معروضة فيها صورة الكاميرا. العمق 0..1 (Metal).
+  private func projection(_ frame: ARFrame, orientation: UIInterfaceOrientation, viewport: CGSize) -> simd_float4x4 {
+    let t = frame.displayTransform(for: orientation, viewportSize: viewport)
+    let size = frame.camera.imageResolution
+    let w = Float(size.width)
+    let h = Float(size.height)
+    // بكسل بالصورة -> الشاشة (-1..1، y لفوق)
+    let ax: Float = 2 * Float(t.a) / w
+    let bx: Float = 2 * Float(t.c) / h
+    let cx: Float = 2 * Float(t.tx) - 1
+    let ay: Float = -2 * Float(t.b) / w
+    let by: Float = -2 * Float(t.d) / h
+    let cy: Float = 1 - 2 * Float(t.ty)
+    let near: Float = 0.05
+    let far: Float = 300
+    let depth: Float = far / (far - near)
+    let column0 = SIMD4<Float>(ax * lens[0], ay * lens[0], 0, 0)
+    let column1 = SIMD4<Float>(bx * lens[1], by * lens[1], 0, 0)
+    let middleX: Float = ax * lens[2] + bx * lens[3] + cx
+    let middleY: Float = ay * lens[2] + by * lens[3] + cy
+    let column2 = SIMD4<Float>(middleX, middleY, depth, 1)
+    let column3 = SIMD4<Float>(0, 0, -near * depth, 0)
+    return simd_float4x4(column0, column1, column2, column3)
   }
 
   // MARK: ARSessionObserver

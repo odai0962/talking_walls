@@ -1,10 +1,9 @@
 #version 300 es
-#extension GL_OES_EGL_image_external_essl3 : require
 precision highp float;
-precision highp samplerExternalOES;
+precision highp sampler2D;
 // كل بكسل بياخد لونه من الكاميرا الحية، من مكانه المستوي عالحيط. فألوان الرسمة
 // والضو والتشققات كلها حقيقية، وما في أي لون من عندنا.
-uniform samplerExternalOES u_Cam;
+uniform sampler2D u_Cam;
 uniform sampler2D u_Mask;  // 1 the figure, 0.5 wall right behind it (filled), 0 the wall as it is
 uniform mat4 u_MvpF;
 uniform vec3 u_SizeF;

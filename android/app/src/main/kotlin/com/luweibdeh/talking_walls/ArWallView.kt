@@ -8,21 +8,8 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.Surface
 import android.view.View
-import com.google.ar.core.AugmentedImage
-import com.google.ar.core.AugmentedImageDatabase
-import com.google.ar.core.CameraConfig
-import com.google.ar.core.CameraConfigFilter
-import com.google.ar.core.Config
-import com.google.ar.core.Pose
-import com.google.ar.core.Session
-import com.google.ar.core.TrackingState
-import com.google.ar.core.exceptions.CameraNotAvailableException
-import com.google.ar.core.exceptions.ImageInsufficientQualityException
-import com.google.ar.core.exceptions.UnavailableArcoreNotInstalledException
-import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
 import io.flutter.plugin.platform.PlatformView
 import java.util.Random
-import java.util.concurrent.ConcurrentHashMap
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
@@ -195,9 +182,8 @@ internal class FaceAnimator {
 }
 
 /**
- * شاشة الكاميرا: جلسة ARCore بتدوّر على صور المرجع (Augmented Images)،
- * ولما تلاقي الحيط النشط بترسم فوقه العيون والتم بنفس الفريم، فالوجه
- * بيضل ملزوق بالرسمة بدون تأخير.
+ * شاشة الكاميرا: WallCamera بتجيب الصورة، و WallTracker بيعرف الحيط ومكانه من نفس
+ * الصورة اللي بتنعرض، فالوجه بيضل ملزوق بالرسمة بدون تأخير.
  */
 class ArWallView(
     private val activity: Activity,
@@ -205,44 +191,40 @@ class ArWallView(
 ) : PlatformView, GLSurfaceView.Renderer {
 
     private val glView = GLSurfaceView(activity)
-    private var session: Session? = null
+    private val camera = WallCamera(activity, plugin::sendError)
 
     @Volatile private var configured = false
     @Volatile private var running = false
     @Volatile private var destroyed = false
-    @Volatile private var displayChanged = true
 
     private var viewW = 1
     private var viewH = 1
     private var rotation = Surface.ROTATION_0
-    private var cameraTextureSet = false
     private var reliefReady = false
 
-    private val background = BackgroundRenderer()
+    private val picture = CameraPicture()
     private val quads = QuadRenderer()
     private val relief = ReliefRenderer()
-    private val mapping = CameraMapping()
     private val textures = HashMap<String, Int>()
-    private val imageToWall = ConcurrentHashMap<String, String>()
     private val tracked = HashMap<String, Boolean>()
-    private val fullImages = HashMap<String, AugmentedImage>()
-    private val lastKnownImages = HashMap<String, AugmentedImage>()
     private val orderedParts = HashMap<String, List<FacePart>>()
     private val animator = FaceAnimator()
 
-    // مكان الحيط بينعّم مع الوقت: بالـ 3D أي رجفة صغيرة بتبيّن
-    private var steadyWall: String? = null
-    private var steadyPose: Pose? = null
-    private var steadyX = 0f
-    private var steadyZ = 0f
-    private var steadyAt = 0L
+    // وين الحيط: المتعرّف، وآخر جواب منه
+    @Volatile private var tracker: WallTracker? = null
+    private var trackerWalls: List<WallSpec> = emptyList()
+    private val shapes = HashMap<String, Float>() // طول صورة المرجع على عرضها
+    private var seen: WallSpec? = null
+    private var shown: String? = null
+    private var light = 128f
+    private val seenPart = floatArrayOf(-1f, -1f, 2f, 2f)
+
+    private var reportedAt = 0L
 
     private val proj = FloatArray(16)
-    private val viewM = FloatArray(16)
     private val anchor = FloatArray(16)
     private val model = FloatArray(16)
-    private val tmp = FloatArray(16)
-    private val tmp2 = FloatArray(16)
+    private val wallMvp = FloatArray(16)
     private val mvp = FloatArray(16)
 
     init {
@@ -252,7 +234,7 @@ class ArWallView(
         glView.setRenderer(this)
         glView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         plugin.attachView(this)
-        createSession()
+        studyWalls()
     }
 
     override fun getView(): View = glView
@@ -260,107 +242,61 @@ class ArWallView(
     override fun dispose() {
         destroyed = true
         pauseSession()
-        try {
-            session?.close()
-        } catch (_: Exception) {
-        }
-        session = null
+        tracker?.close() // خيط الرسم وقف (pauseSession)، فما حدا بيستخدمه
+        tracker = null
         plugin.detachView(this)
     }
 
     // ---------------------------------------------------------------- session
 
-    private fun createSession() {
-        val s = try {
-            Session(activity)
-        } catch (e: UnavailableArcoreNotInstalledException) {
-            plugin.sendError("arcore_missing", "خدمة Google Play للـ AR مش منزّلة")
-            return
-        } catch (e: UnavailableDeviceNotCompatibleException) {
-            plugin.sendError("unsupported", "الجهاز ما بيدعم الـ AR")
-            return
-        } catch (e: Exception) {
-            plugin.sendError("session", e.toString())
-            return
-        }
-        session = s
-
-        // بناء قاعدة صور المرجع بياخذ وقت، فبنعمله برا الخيط الرئيسي
+    private fun studyWalls() {
+        // المتعرّف بيدرس صور المرجع: بياخذ وقت، فبنعمله برا الخيط الرئيسي
         Thread {
-            val db = AugmentedImageDatabase(s)
+            val walls = plugin.walls
             var count = 0
-            for (wall in plugin.walls) {
-                for ((i, ref) in wall.images.withIndex()) {
-                    val bmp = plugin.loadAssetBitmap(ref.asset, 1280) ?: continue
-                    val name = "${wall.id}#$i"
-                    try {
-                        if (ref.widthMeters > 0f) db.addImage(name, bmp, ref.widthMeters) else db.addImage(name, bmp)
-                        imageToWall[name] = wall.id
-                        count++
-                    } catch (e: ImageInsufficientQualityException) {
-                        plugin.sendWarning("صورة المرجع ${ref.asset} ما فيها تفاصيل كفاية للتعرّف عليها")
-                    } catch (e: Exception) {
-                        plugin.sendWarning("ما قدرت أضيف ${ref.asset}: ${e.message}")
-                    }
-                }
+            val made = try {
+                WallTracker()
+            } catch (e: Throwable) {
+                plugin.sendError("tracker", e.toString())
+                return@Thread
             }
-            val config = Config(s).apply {
-                augmentedImageDatabase = db
-                focusMode = Config.FocusMode.AUTO
-                updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
-                planeFindingMode = Config.PlaneFindingMode.DISABLED
-                lightEstimationMode = Config.LightEstimationMode.DISABLED
-                depthMode = Config.DepthMode.DISABLED
+            for ((index, wall) in walls.withIndex()) {
+                for (ref in wall.images) {
+                    val bmp = plugin.loadAssetBitmap(ref.asset, 1280) ?: continue
+                    if (made.add(index, bmp)) {
+                        count++
+                        shapes[wall.id] = bmp.height.toFloat() / bmp.width
+                    } else {
+                        plugin.sendWarning("صورة المرجع ${ref.asset} ما فيها تفاصيل كفاية للتعرّف عليها")
+                    }
+                    bmp.recycle()
+                }
             }
             activity.runOnUiThread {
-                if (destroyed) return@runOnUiThread
-                try {
-                    pickBestCameraConfig(s)
-                    s.configure(config)
-                    configured = true
-                    plugin.sendEvent(mapOf("type" to "ready", "images" to count))
-                    resumeSession()
-                } catch (e: Exception) {
-                    plugin.sendError("configure", e.toString())
+                if (destroyed) {
+                    made.close()
+                    return@runOnUiThread
                 }
+                trackerWalls = walls
+                tracker = made
+                configured = true
+                plugin.sendEvent(mapOf("type" to "ready", "images" to count))
+                resumeSession()
             }
         }.start()
     }
 
-    /** أعلى دقة للكاميرا عشان تسجيل الشاشة يطلع واضح. */
-    private fun pickBestCameraConfig(s: Session) {
-        try {
-            val filter = CameraConfigFilter(s).setFacingDirection(CameraConfig.FacingDirection.BACK)
-            val best = s.getSupportedCameraConfigs(filter).maxByOrNull { it.textureSize.width * it.textureSize.height }
-            if (best != null) s.cameraConfig = best
-        } catch (_: Exception) {
-        }
-    }
-
     fun resumeSession() {
-        val s = session ?: return
         if (!configured || running || destroyed || !plugin.hostResumed) return
-        try {
-            s.resume()
-            running = true
-            displayChanged = true
-            glView.onResume()
-        } catch (e: CameraNotAvailableException) {
-            plugin.sendError("camera_unavailable", "الكاميرا مش متاحة، سكّر أي تطبيق تاني بيستخدمها")
-        } catch (e: Exception) {
-            plugin.sendError("session_resume", e.toString())
-        }
+        running = true
+        camera.open()
+        glView.onResume()
     }
 
     fun pauseSession() {
         glView.onPause() // بيستنى لحد ما خيط الرسم يوقف
-        if (running) {
-            try {
-                session?.pause()
-            } catch (_: Exception) {
-            }
-            running = false
-        }
+        if (running) camera.close()
+        running = false
         resetTrackingState()
     }
 
@@ -373,6 +309,9 @@ class ArWallView(
             if (isTracked) plugin.sendEvent(mapOf("type" to "tracking", "wall" to id, "tracked" to false))
         }
         tracked.clear()
+        seen = null
+        shown = null
+        tracker?.reset()
     }
 
     // ---------------------------------------------------------------- GL
@@ -380,9 +319,8 @@ class ArWallView(
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         textures.clear()
-        cameraTextureSet = false
         try {
-            background.create()
+            picture.create()
             quads.create()
         } catch (e: Exception) {
             plugin.sendError("gl", e.toString())
@@ -426,43 +364,27 @@ class ArWallView(
         } catch (_: Exception) {
             Surface.ROTATION_0
         }
-        displayChanged = true
     }
 
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        val s = session ?: return
         if (!running || destroyed) return
-        if (!cameraTextureSet) {
-            s.setCameraTextureName(background.textureId)
-            cameraTextureSet = true
+        val t = tracker ?: return
+        // الشاشة أسرع من الكاميرا: إذا ما في صورة جديدة، بتضل آخر وحدة ومكان الحيط فيها
+        val fresh = camera.latest()?.use { picture.upload(it, viewW, viewH) } ?: false
+        if (fresh) look(t)
+        val upright = when (rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
         }
-        if (displayChanged) {
-            s.setDisplayGeometry(rotation, viewW, viewH)
-            displayChanged = false
-        }
-        val frame = try {
-            s.update()
-        } catch (e: Throwable) {
-            return
-        }
-        background.draw(frame)
+        picture.fit((camera.sensorTurn - upright + 360) % 360, viewW, viewH)
+        picture.draw()
 
         // مين من الحيطان شايفينه هلق
-        val cameraTracking = frame.camera.trackingState == TrackingState.TRACKING
-        fullImages.clear()
-        lastKnownImages.clear()
-        for (img in s.getAllTrackables(AugmentedImage::class.java)) {
-            val wallId = imageToWall[img.name] ?: continue
-            if (img.trackingState != TrackingState.TRACKING) continue
-            if (cameraTracking && img.trackingMethod == AugmentedImage.TrackingMethod.FULL_TRACKING) {
-                if (!fullImages.containsKey(wallId)) fullImages[wallId] = img
-            } else if (!lastKnownImages.containsKey(wallId)) {
-                lastKnownImages[wallId] = img
-            }
-        }
-        for (wall in plugin.walls) {
-            val now = fullImages.containsKey(wall.id)
+        for (wall in trackerWalls) {
+            val now = seen === wall && !t.guessing
             if ((tracked[wall.id] ?: false) != now) {
                 tracked[wall.id] = now
                 plugin.sendEvent(mapOf("type" to "tracking", "wall" to wall.id, "tracked" to now))
@@ -470,47 +392,102 @@ class ArWallView(
         }
 
         val nowMs = SystemClock.uptimeMillis()
-        val wallId = plugin.face.wallId
-        val wall = plugin.walls.firstOrNull { it.id == wallId }
-        val img = if (wallId == null) null else fullImages[wallId] ?: lastKnownImages[wallId]
-        val shape = wall?.let { shapeOf(it) }
-        if (img == null || wallId != steadyWall) {
-            steadyPose = null
-            steadyWall = wallId
+        report(t, nowMs)
+        val wall = seen?.takeIf { it.id == plugin.face.wallId }
+        if (wall == null || wall.id != shown) {
+            shown = wall?.id
             animator.resetRelief()
         }
-        if (img != null) steady(img, nowMs, frame)
-        animator.update(nowMs, plugin.face, if (img != null) shape else null)
-        if (wall == null || img == null) return
+        if (wall != null) stand(wall, t.pose)
+        animator.update(nowMs, plugin.face, wall?.let { shapeOf(it) })
+        if (wall == null) return
         if (animator.vis <= 0.001f && animator.rise <= 0f) return
-        drawFace(frame, wall)
+        drawFace(wall, t.pose)
     }
 
-    private fun steady(img: AugmentedImage, nowMs: Long, frame: com.google.ar.core.Frame) {
-        val pose = img.centerPose
-        val old = steadyPose
-        val dt = ((nowMs - steadyAt) / 1000f).coerceIn(0f, 0.1f)
-        steadyAt = nowMs
-        val far = old == null || run {
-            val d = old.inverse().compose(pose)
-            val move = d.tx() * d.tx() + d.ty() * d.ty() + d.tz() * d.tz()
-            // إذا تغيّر كتير مرة وحدة (ARCore صحّح حاله)، بننقل فوراً
-            move > (0.12f * img.extentX) * (0.12f * img.extentX) || kotlin.math.abs(d.qw()) < 0.996f
+    /** صورة الكاميرا للمتعرّف. */
+    private fun look(t: WallTracker) {
+        val gray = picture.gray ?: return
+        val w = picture.width
+        val h = picture.height
+        val index = t.look(gray, w, h, w, camera.lens, camera.turn)
+        seen = trackerWalls.getOrNull(index)
+        t.part(seenPart)
+        // قديش الدنيا مضوية: كم نقطة من الصورة بتكفي
+        var sum = 0
+        for (y in 0 until 12) for (x in 0 until 16) {
+            sum += gray.get((2 * y + 1) * h / 24 * w + (2 * x + 1) * w / 32).toInt() and 255
         }
-        if (far || old == null) {
-            steadyPose = pose
-            steadyX = img.extentX
-            steadyZ = img.extentZ
-        } else {
-            val t = min(1f, dt * 6f)
-            steadyPose = Pose.makeInterpolated(old, pose, t)
-            steadyX += (img.extentX - steadyX) * t
-            steadyZ += (img.extentZ - steadyZ) * t
+        light += (sum / 192f - light) * 0.2f
+    }
+
+    /** كل نص ثانية: شو الكاميرا شايفة، عشان الشاشة تعرف تساعد الشخص، وشاشة المطوّر تبيّن السبب. */
+    private fun report(t: WallTracker, nowMs: Long) {
+        if (nowMs - reportedAt < 500) return
+        reportedAt = nowMs
+        plugin.sendEvent(
+            mapOf(
+                "type" to "status",
+                "reason" to when {
+                    picture.width == 0 -> "starting"
+                    light < 28f -> "insufficient_light"
+                    camera.speed > 1.5f -> "excessive_motion"
+                    else -> "none"
+                },
+                "wall" to seen?.id,
+                "share" to t.pose[12].toDouble(),
+                "matches" to t.search[0],
+                "fits" to t.search[1],
+                "near" to trackerWalls.getOrNull(t.search[2])?.id,
+                "ms" to t.search[3],
+            ),
+        )
+    }
+
+    /** عرض الرسمة بالمتر. تقريبي: كل إشي بيكبر ويصغر معه، فالصورة على شاشة بتطلع مزبوطة كمان. */
+    private fun widthOf(wall: WallSpec): Float = wall.images.firstOrNull()?.widthMeters?.takeIf { it > 0f } ?: 3f
+
+    /** وين الشخص واقف بالنسبة للحيط: x يمين، y لبرا، z لتحت. */
+    private fun stand(wall: WallSpec, p: FloatArray) {
+        val ex = widthOf(wall)
+        fun eye(c: Int) = -(p[c] * p[3] + p[4 + c] * p[7] + p[8 + c] * p[11]) * ex
+        animator.look(eye(0), maxOf(-eye(2), 0.05f), eye(1))
+    }
+
+    /** من نقطة على الحيط (x يمين، y لبرا، z لتحت، بالمتر) لمكانها على الشاشة. */
+    private fun project(p: FloatArray, ex: Float) {
+        // الكاميرا من الحيط
+        for (row in 0..2) {
+            anchor[row] = p[row * 4]
+            anchor[4 + row] = -p[row * 4 + 2]
+            anchor[8 + row] = p[row * 4 + 1]
+            anchor[12 + row] = p[row * 4 + 3] * ex
         }
-        // مكان الكاميرا بالنسبة للحيط: x يمين، y لبرا، z لتحت
-        val eye = steadyPose!!.inverse().compose(frame.camera.pose)
-        val out = maxOf(eye.ty(), 0.05f)
-        animator.look(eye.tx(), out, eye.tz())
+        anchor[3] = 0f
+        anchor[7] = 0f
+        anchor[11] = 0f
+        anchor[15] = 1f
+        // من بكسلات صورة الكاميرا للشاشة، بنفس القصّة اللي معروضة فيها
+        val near = 0.05f
+        val far = 300f
+        val lens = camera.lens
+        for (row in 0..1) {
+            val u = picture.uvToNdc[3 * row] / picture.width
+            val v = picture.uvToNdc[3 * row + 1] / picture.height
+            proj[row] = u * lens[0]
+            proj[4 + row] = v * lens[1]
+            proj[8 + row] = u * lens[2] + v * lens[3] + picture.uvToNdc[3 * row + 2]
+            proj[12 + row] = 0f
+        }
+        proj[2] = 0f
+        proj[6] = 0f
+        proj[10] = (far + near) / (far - near)
+        proj[14] = -2f * far * near / (far - near)
+        proj[3] = 0f
+        proj[7] = 0f
+        proj[11] = 1f
+        proj[15] = 0f
+        Matrix.multiplyMM(wallMvp, 0, proj, 0, anchor, 0)
     }
 
     /** شكل الحيط الـ 3D إذا الموبايل بيقدر يرسمه، وإلا null (بترجع الرسمة المستوية). */
@@ -522,12 +499,10 @@ class ArWallView(
         wall.parts.filter { !it.isWarp }.sortedBy { order[it.kind] ?: 4 }
     }
 
-    private fun drawFace(frame: com.google.ar.core.Frame, wall: WallSpec) {
-        frame.camera.getProjectionMatrix(proj, 0, 0.05f, 300f)
-        frame.camera.getViewMatrix(viewM, 0)
-        steadyPose?.toMatrix(anchor, 0) ?: return
-        val ex = steadyX
-        val ez = steadyZ
+    private fun drawFace(wall: WallSpec, pose: FloatArray) {
+        val ex = widthOf(wall)
+        val ez = ex * (shapes[wall.id] ?: 1f)
+        project(pose, ex)
         val a = animator
 
         // أول إشي: الرسمة نفسها بتتحرك (من صورة الكاميرا الحية)
@@ -535,10 +510,7 @@ class ArWallView(
         val shape = shapeOf(wall)
         val moving = if (shape != null) a.rise > 0f else reliefReady && warpAlpha > 0.003f && wall.parts.any { it.isWarp }
         if (moving) {
-            Matrix.multiplyMM(tmp, 0, viewM, 0, anchor, 0)
-            Matrix.multiplyMM(mvp, 0, proj, 0, tmp, 0)
-            mapping.update(frame)
-            relief.draw(shape, wall.parts, background.textureId, mapping.ndcToUv, mvp, ex, ez, a)
+            relief.draw(shape, wall.parts, picture.textureId, picture.ndcToUv, wallMvp, ex, ez, a, seenPart)
         }
 
         quads.begin()
@@ -571,9 +543,7 @@ class ArWallView(
             Matrix.setIdentityM(model, 0)
             Matrix.translateM(model, 0, cx, 0.002f, cz)
             Matrix.scaleM(model, 0, w, 1f, h)
-            Matrix.multiplyMM(tmp, 0, anchor, 0, model, 0)
-            Matrix.multiplyMM(tmp2, 0, viewM, 0, tmp, 0)
-            Matrix.multiplyMM(mvp, 0, proj, 0, tmp2, 0)
+            Matrix.multiplyMM(mvp, 0, wallMvp, 0, model, 0)
             quads.draw(tex, mvp, alpha.coerceIn(0f, 1f), part.flipX)
         }
         quads.end()
