@@ -6,7 +6,7 @@ his consent, from TW_VOICES/private/. About 4 s each on a 6 GB card, twice that 
 
 A take that exists is skipped, so it can be stopped and started again. Another folder name = other takes.
 """
-import os, sys, time
+import os, re, sys, time
 
 import numpy as np
 import soundfile as sf
@@ -45,6 +45,22 @@ def split(input_ids, audio_mask, attention_mask):
 
 
 model.forward = split
+# The voice is often still going when the time is up, and the end of the last word is lost. So the last moments
+# are written as silence before anything else is: every sentence has to come to its own end before them.
+TAIL = int(os.environ.get('TW_TAIL', 7))  # 25 a second
+quiet = {}
+estimate, predict = model._estimate_target_tokens, model._predict_tokens_with_scoring
+model._estimate_target_tokens = lambda *a, **k: estimate(*a, **k) + TAIL
+
+
+def ending(c, u, config):
+    tokens, sure = predict(c, u, config)
+    if TAIL:
+        tokens[..., -TAIL:], sure[..., -TAIL:] = quiet['now'], 1e5
+    return tokens, sure
+
+
+model._predict_tokens_with_scoring = ending
 prompts = {}
 for v in sorted({want[k]['voice'] for k in ids}):
     wav, kept = os.path.join(sample(v), v + '.wav'), os.path.join(WORK, 'prompts', v + '.pt')
@@ -53,7 +69,34 @@ for v in sorted({want[k]['voice'] for k in ids}):
         with open(wav[:-4] + '.txt', encoding='utf-8') as f:
             model.create_voice_clone_prompt(wav, f.read().strip()).save(kept)
     prompts[v] = om.VoiceClonePrompt.load(kept)
+    x, rate = sf.read(wav, dtype='float32')
+    still = np.random.default_rng(1).normal(0, 3e-4, 24000).astype('f4')
+    x = np.concatenate([np.interp(np.arange(int(len(x) * 24000 / rate)) * rate / 24000, np.arange(len(x)), x).astype('f4'), still])
+    with torch.inference_mode():
+        codes = model.audio_tokenizer.encode(torch.from_numpy(x)[None, None].to(model.audio_tokenizer.device)).audio_codes[0]
+    quiet[v] = codes[None, :, -TAIL - 5:-5] if TAIL else None
     torch.cuda.empty_cache()
+
+
+def pieces(text):
+    """A long story in one breath comes out tired: a few sentences at a time, like a person who stops for air."""
+    out = ['']
+    for s in re.split(r'(?<=[.!?؟])\s+', text) if len(text) > 150 else [text]:
+        if out[-1] and len(out[-1]) + len(s) > 100:
+            out.append('')
+        out[-1] = (out[-1] + ' ' + s).strip()
+    return out
+
+
+def together(sounds):
+    if len(sounds) == 1:
+        return sounds[0]
+    level = [np.sqrt(np.mean(x[np.abs(x) > .1 * np.abs(x).max()] ** 2)) for x in sounds]
+    out = []
+    for x, a in zip(sounds, level):
+        out += [x * np.median(level) / a, np.zeros(int(.22 * 24000), 'f4')]
+    return np.concatenate(out[:-1])
+
 
 seed, start = sum(name.encode()) * 1000, time.time()
 jobs = []
@@ -64,16 +107,22 @@ for k in ids:
         jobs.append([k])
 at = 0
 for pair in jobs:
-    voices = [want[k]['voice'] for k in pair]
+    v = want[pair[0]]['voice']  # a pair is always one voice
     torch.manual_seed(seed + at)
-    sounds = model.generate(
-        text=[spell(want[k]['text'], v, k in soft) for k, v in zip(pair, voices)],
-        language=['apc'] * len(pair),
-        voice_clone_prompt=[prompts[v] for v in voices],
-        num_step=32 if voices[0] in REAL else 16, guidance_scale=2.0)
-    for k, y in zip(pair, sounds):
+    quiet['now'] = quiet[v]
+    todo, sounds = [(k, t) for k in pair for t in pieces(want[k]['text'])], {k: [] for k in pair}
+    for i in range(0, len(todo), 2):
+        two = todo[i:i + 2]
+        made = model.generate(
+            text=[spell(t, v, k in soft) for k, t in two],
+            language=['apc'] * len(two),
+            voice_clone_prompt=[prompts[v]] * len(two),
+            num_step=32 if v in REAL else 16, guidance_scale=2.0, fade_duration=.004, pad_duration=.0)
+        for (k, _), y in zip(two, made):
+            sounds[k].append(np.asarray(y).squeeze())
+    for k in pair:
         part = os.path.join(out, k + '.part.wav')
-        sf.write(part, np.asarray(y).squeeze(), 24000)
+        sf.write(part, together(sounds[k]), 24000)
         os.replace(part, os.path.join(out, k + '.wav'))
     at += len(pair)
     if at % 20 < 2:

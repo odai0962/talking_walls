@@ -773,7 +773,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       await player.playFromStart();
       voiceProblem = null;
       notifyListeners();
-      return 'عم بحكي قصة ${wall.name} بصوت ${tts.lastVoice ?? 'الملف المسجّل'}';
+      return 'عم بحكي قصة ${wall.name} بصوت ${clip.assetPath == null ? tts.lastVoice ?? 'الموبايل' : 'الملف المسجّل'}';
     } catch (e) {
       voiceProblem = '$e';
       notifyListeners();
@@ -874,7 +874,8 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
 
     final clock = Stopwatch()..start();
     try {
-      await _starting; // فلّت بسرعة: السمع لازم يبلّش عشان يقدر يوقف
+      // فلّت بسرعة: السمع لازم يبلّش عشان يقدر يوقف. وإذا الخدمة ما ردّت، ما بنضل معلّقين
+      await _starting?.timeout(const Duration(seconds: 2));
     } catch (_) {}
     if (gen != _gen) return;
     final heard = await ears.finish(enough: wall.knowledge?.knows);

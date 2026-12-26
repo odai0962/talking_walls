@@ -12,7 +12,7 @@ class _Phone extends SpeechToTextPlatform {
   int inits = 0;
   final List<String?> listens = [];
   bool _open = false;
-  bool localesHang = false;
+  bool localesHang = false, stopHangs = false;
   List<String> known = ['ar_JO:Arabic', 'en_US:English'];
 
   /// شو بيصير أول ما نفتح السمع كل مرة.
@@ -73,7 +73,10 @@ class _Phone extends SpeechToTextPlatform {
   }
 
   @override
-  Future<void> stop() async => _close('doneNoResult');
+  Future<void> stop() async {
+    if (stopHangs) await Completer<void>().future;
+    _close('doneNoResult');
+  }
 
   @override
   Future<void> cancel() async => _close('doneNoResult');
@@ -184,5 +187,14 @@ void main() {
   test('الموبايل ما بيرجّع قائمة اللغات أبداً (أندرويد 13): ما بنعلّق', () async {
     final (ears, _) = await ready((p) => p.localesHang = true);
     expect(ears.localeId, 'ar_JO');
+  });
+
+  test('الخدمة ما ردّت بالمرة لما فلّت: بنكمّل باللي انسمع', () async {
+    final (ears, phone) = await ready((p) => p.stopHangs = true);
+    await ears.start();
+    phone.hear('كيفك');
+    final clock = Stopwatch()..start();
+    expect((await ears.finish(enough: (_) => true)).text, 'كيفك');
+    expect(clock.elapsedMilliseconds, lessThan(1600));
   });
 }

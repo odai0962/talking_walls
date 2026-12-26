@@ -1,5 +1,5 @@
 """Shared by the voice tools. TW_VOICES is a folder outside the project with `models/` in it and room for takes (`work/`)."""
-import json, os, re, sys
+import json, os, re, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(os.path.dirname(HERE))
@@ -58,7 +58,13 @@ def load(path):
 def save(path, data):
     with open(path + '.part', 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False)
-    os.replace(path + '.part', path)
+    for wait in (.1, .5, 2, None):
+        try:
+            return os.replace(path + '.part', path)
+        except PermissionError:  # Windows: somebody is reading it right now
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def takes(folder):

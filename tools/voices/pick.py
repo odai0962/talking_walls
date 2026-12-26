@@ -43,6 +43,16 @@ SOUNDS = {'ب': 'bpv', 'ت': 'tθʃ', 'ط': 'tθ', 'ث': 'θts', 'د': 'd', 'ض'
           'ش': 'ʃs', 'ف': 'fv', 'ك': 'kc', 'ل': 'lɫn', 'م': 'mb', 'ن': 'nml', 'ه': 'hħ'}
 
 
+# a listener must never hear one of these where nobody wrote it
+RUDE = re.compile('نيك|نيج|كسك|كسم|كساخ|شرمو|عرص|منيو|زبي|زبك|زبر|طيز|خرا|قحب|لواط|شاذ|يلعن|كلب|حمار')
+
+
+def rude(text, heard):
+    # the ends of a word next to the start of another count too: that is how it is heard
+    a, b = (re.sub('[^\u0621-\u064a]', '', re.sub('[\u064b-\u0652]', '', t)) for t in (text, heard))
+    return any(m.group() not in a for m in RUDE.finditer(b))
+
+
 def qaf(text, ph):
     """Is a qaf really said as q? The sound model writes ain and ghain as q too, so only between its own two neighbours."""
     ph = re.sub(r'[\sːˤ\[\].]', '', ph)
@@ -56,6 +66,16 @@ def qaf(text, ph):
             if re.search(f'[{SOUNDS[before]}][^{SOUNDS[before]}bdfhklmnrstzʃʒħθð]{{0,3}}q[^bdfhklmnrstzʃʒħθð]{{0,3}}[{SOUNDS[after]}]', ph):
                 return True
     return False
+
+
+def fall(path):
+    """How long the voice takes to die away at the end, ms. A voice cut in the middle of its last sound stops at once."""
+    x, sr = sf.read(path)
+    n = sr // 100
+    m = len(x) // n
+    e = np.convolve(20 * np.log10(np.sqrt((x[:m * n].reshape(m, n) ** 2).mean(1)) + 1e-6), np.ones(3) / 3, 'same')[::-1]
+    loud = np.percentile(e, 95)
+    return 10 * int(np.argmax(e > loud - 12) - np.argmax(e > loud - 40))
 
 
 def write(job):
@@ -74,6 +94,10 @@ def main():
         for k, r in rated.items():
             if k in takes:
                 takes[k].append(dict(r, take=n, wrong=misheard(want[k]['text'], heard[k]) if k in heard else None, heard=heard.get(k), like=like.get(k)))
+    flat = [(k, r) for k, T in takes.items() for r in T]
+    with ProcessPoolExecutor(6) as pool:
+        for (k, r), ms in zip(flat, pool.map(fall, [os.path.join(WORK, r['take'], k + '.wav') for k, r in flat], chunksize=32)):
+            r['fall'] = ms
     # what is usual for each voice
     usual = {}
     for v in VOICES:
@@ -95,14 +119,19 @@ def main():
         if abs(12 * np.log2(r['pitch'] / hz)) > 4: faults.append(f"pitch {r['pitch']}")
         if abs(len(want[k]['text']) / r['sec'] - pace) > 3 * spread: faults.append(f"pace {len(want[k]['text']) / r['sec']:.0f}")
         if qaf(want[k]['text'], r['ph']): faults.append('qaf')
-        return r['mos'] - mos + min(accent, .8) - 6 * max(0, (r['wrong'] or 0) - .03) - 4 * max(0, less - .05) - .5 * len(faults), faults
+        bad = rude(want[k]['text'], r['heard'] or '')
+        if bad: faults.append('rude')
+        # these letters stop short by themselves
+        if r['fall'] < (30 if plain(want[k]['text'])[-1] in 'بتطدضكقءج' else 60): faults.append('cut')
+        return r['mos'] - mos + min(accent, .8) - 6 * max(0, (r['wrong'] or 0) - .03) - 4 * max(0, less - .05) - .5 * len(faults) - 9 * bad, faults
 
     best, weak, q = {}, [], []
+    mine = load(os.path.join(WORK, 'choose.json'))  # {sentence: take}, chosen by a person
     for k, T in takes.items():
         if not T:
             weak.append(k)
             continue
-        (score, faults), r = max(((judge(k, r), r) for r in T), key=lambda t: t[0][0])
+        (score, faults), r = max(((judge(k, r), r) for r in T), key=lambda t: (t[1]['take'] == mine.get(k), t[0][0]))
         best[k] = r
         if faults:
             weak.append(k)

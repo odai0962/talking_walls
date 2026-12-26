@@ -30,7 +30,10 @@ Future<void> main() async {
     final sw = Stopwatch()..start();
     for (final w in config.walls) {
       sw.reset();
-      final clip = await c.lines.resolve(w.story!, w.voice, keep: false);
+      // مثل التطبيق بالزبط: قصة النافورة مشهد من أصوات البنات الأربعة
+      final clip = w.figures.isEmpty
+          ? await c.lines.resolve(w.story!, w.voice, keep: false)
+          : await c.lines.resolveScene(w.figures, w.together, 0);
       say('voice ${w.id} engine=${c.tts.lastVoice} problem=${c.tts.localProblem} '
           '${sw.elapsedMilliseconds}ms audio=${clip.envelope?.duration.inMilliseconds}ms '
           'bytes=${clip.filePath == null ? 0 : await File(clip.filePath!).length()} path=${clip.filePath ?? clip.assetPath}');

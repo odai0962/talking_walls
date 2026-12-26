@@ -186,7 +186,7 @@ class Ears {
     if (_retry?.isActive ?? false) _done(); // فلّت والخدمة مسكّرة: ما في إشي بعده ينستنّى
     _retry?.cancel();
     try {
-      await _stt.stop();
+      await _stt.stop().timeout(const Duration(seconds: 1));
     } catch (_) {}
     final f = _final;
     if (f != null) {
