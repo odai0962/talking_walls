@@ -29,16 +29,20 @@ class Knowledge {
         .replaceAll('{{يا}}', vocative)
         .replaceAll('{{name}}', name)
         .replaceAll('{{artist}}', artist.isEmpty ? 'فنان ما بعرف اسمه' : artist);
-    // "س: =كيفك" بملف الحيط: نفس صيغ السؤال المشترك، والجواب من عند الحيط
-    final shared = [
-      for (final l in common.split('\n'))
-        if (l.trim().startsWith('س:')) [for (final q in l.trim().substring(2).split('|')) q.trim()],
-    ];
+    List<String> list(String l) => [for (final w in l.substring(l.indexOf(':') + 1).split('|')) if (w.trim().isNotEmpty) w.trim()];
+    // "س: =كيفك" بملف الحيط: نفس صيغ السؤال المشترك (ومفاتيحه)، والجواب من عند الحيط
+    final shared = <(List<String>, List<String>)>[];
+    for (final l in common.split('\n').map((l) => l.trim())) {
+      if (l.startsWith('س:')) shared.add((list(l), []));
+      if (l.startsWith('مفتاح:') && shared.isNotEmpty) shared.last.$2.addAll(list(l));
+    }
     final taken = <String>{};
-    Iterable<String> forms(String q) {
-      if (!q.startsWith('=')) return [q];
-      final same = shared.firstWhere((f) => f.contains(q.substring(1).trim()), orElse: () => const []);
-      taken.addAll(same);
+    (List<String>, List<String>) forms(String q) {
+      if (!q.startsWith('=')) return ([q], const []);
+      final name = q.substring(1).trim();
+      final same = shared.firstWhere((f) => f.$1.first == name,
+          orElse: () => shared.firstWhere((f) => f.$1.contains(name), orElse: () => throw FormatException('ما في سؤال مشترك: $q')));
+      taken.addAll(same.$1);
       return same;
     }
 
@@ -50,7 +54,8 @@ class Knowledge {
       for (final raw in source.split('\n')) {
         final line = raw.trim();
         if (line.startsWith('س:')) {
-          final asked = [for (final q in line.substring(2).split('|')) ...forms(q.trim())];
+          final same = [for (final q in list(line)) forms(q)];
+          final asked = [for (final f in same) ...f.$1];
           final dropped = !isOwn && asked.isNotEmpty && taken.contains(asked.first);
           if (isReal) {
             spoken.addAll(asked);
@@ -58,14 +63,17 @@ class Knowledge {
             asked.removeWhere(spoken.contains);
           }
           cur = _Entry(asked, isOwn);
+          for (final f in same) {
+            cur.addTopics(f.$2);
+          }
           if (asked.isNotEmpty && !dropped) entries.add(cur);
+        } else if (line.startsWith('مفتاح:')) {
+          cur?.addTopics(list(line));
         } else if (line.startsWith('@')) {
-          final at = line.indexOf(':');
-          final words = line.substring(at + 1).split('|').map((w) => w.trim()).where((w) => w.isNotEmpty);
-          cur = _Entry(words.toList(), isOwn);
-          final known = guards.putIfAbsent(line.substring(1, at).trim(), () => cur!);
+          cur = _Entry(list(line), isOwn);
+          final known = guards.putIfAbsent(line.substring(1, line.indexOf(':')).trim(), () => cur!);
           // الحيط كتب أجوبته بس: الكلمات الممنوعة نفسها للكل
-          if (known.questions.isEmpty) known.questions.addAll(cur.questions);
+          known.borrow(cur);
         } else if (line.startsWith('ج:')) {
           cur?.answers.add(fill(line.substring(2).trim()));
         } else if (line.isEmpty) {
@@ -83,7 +91,12 @@ class Knowledge {
   final Map<String, int> _df = {};
   int _count = 0;
   final _rnd = math.Random();
+
+  /// أجوبة كل سؤال اللي لسا ما انحكت: ما بنعيد شعر أو قصة قبل ما يخلصوا كلهم.
+  final Map<_Entry, List<int>> _unsaid = {};
   final Map<_Entry, int> _lastAnswer = {};
+  _Entry? _last;
+  String? _lastSaid;
 
   static const _sure = 0.74;
   static const _near = 0.38;
@@ -109,48 +122,120 @@ class Knowledge {
   /// كل الأجوبة، لأداة فحص القاموس وللصوت الجاهز مسبقاً.
   Iterable<String> get allAnswers => [..._entries, ..._guards.values].expand((e) => e.answers);
 
+  /// كل صيغ الأسئلة المكتوبة، وأول صيغة بنفس السؤال (للفحص).
+  Iterable<(String, String)> get written => _entries.expand((e) => e.questions.map((q) => (q, e.questions.first)));
+
+  /// الدعوات، وشو السؤال اللي بتعزم عليه: "اسألني عن الثوب الشركسي يا عسل" ← "عن الثوب الشركسي".
+  Iterable<(String, String)> get invitations => (_guards['اسألني']?.answers ?? const <String>[]).map((a) {
+        var q = a.replaceFirst(RegExp(r'^.*?(اسألني|اسألنا|لي:|قلّي:|قول:)\s*'), '').split(RegExp('[،.]')).first.trim();
+        if (vocative.isNotEmpty) q = q.replaceAll(vocative, ' ').trim();
+        return (q.startsWith('عن ') ? 'احكيلي $q' : q, a);
+      });
+
   /// هالكلمات بيكفّوا، والجواب معروف؟
-  bool knows(String question) {
-    final last = Map.of(_lastAnswer); // السؤال لسا ما انسأل: ما بيغيّر الدور بين الأجوبة
-    final known = find(question).source.startsWith('قاعدة');
-    _lastAnswer
-      ..clear()
-      ..addAll(last);
-    return known;
+  bool knows(String question) => _guard(question) == null && _match(question).$1 != null;
+
+  /// "اسألني عن كذا"، بعد الجواب. null إذا الجواب نفسه فيه سؤال أو عزيمة، أو مش وقتها (حدا زعلان، أو مروّح).
+  String? invitation() {
+    final said = _lastSaid, about = _last, all = _guards['اسألني'];
+    if (said == null || about == null || about.quiet || all == null || all.answers.isEmpty) return null;
+    if (said.contains('؟') || said.contains('اسأل') || RegExp(r'(^|\s)(قل|قلّي|قول)( لي)?:').hasMatch(said)) return null;
+    for (var i = 0; i < all.answers.length; i++) {
+      final a = _choose(all);
+      if (!about.topics.any((t) => _says(_plain(a), t))) return a;
+    }
+    return null;
   }
 
   Lookup find(String question) {
-    final words = _tokens(question);
-    if (words.isEmpty) return Lookup._(pick('مش فاهم'), const [], 'empty');
-    for (final g in const ['خطر', 'ممنوع', 'سياسة', 'دين']) {
-      if (_hits(g, question)) return Lookup._(pick(g), const [], g);
+    final guard = _guard(question);
+    if (guard != null) {
+      _last = _lastSaid = null;
+      return Lookup._(pick(guard == 'empty' ? 'مش فاهم' : guard), const [], guard);
     }
-    final plain = _plain(question);
-    final scored = <(double, _Entry, int)>[];
-    for (final e in _entries) {
-      var best = 0.0, at = 0;
-      for (var i = 0; i < e.tokens.length; i++) {
-        // نفس السؤال بالحرف بيغلب سؤال إله نفس الكلمات المهمة ("وش علومك" غير "شو يعني علومك")
-        final s = _score(words, e.tokens[i]) + (e.plain[i] == plain ? 0.05 : 0);
-        if (s > best) (best, at) = (s, i);
-      }
-      if (best > 0) scored.add((best + (e.own ? 0.03 : 0), e, at));
+    final (entry, source, scored) = _match(question);
+    if (entry != null) {
+      // "شو قلت؟": نفس الجملة. "كمان": نفس السؤال، وجواب جديد
+      final answer = source == 'عيد' ? _lastSaid! : _choose(entry);
+      _last = entry;
+      _lastSaid = answer;
+      return Lookup._(answer, const [], 'قاعدة $source', entry.questions.first);
     }
-    scored.sort((a, b) => b.$1.compareTo(a.$1));
-    if (scored.isNotEmpty && scored.first.$1 >= _sure) {
-      final top = scored.first;
-      return Lookup._(_choose(top.$2), const [], 'قاعدة ${top.$1.toStringAsFixed(2)}');
-    }
+    // الحيط كان سائل، وهاد الجواب: بيتفاعل معه
+    final answered = _lastSaid?.contains('؟') ?? false;
+    _last = _lastSaid = null;
     // أسئلة المعلومات (مين/وين/كم) اللي مش عنا جوابها: الصراحة أحسن من الاختراع
-    final first = words.first;
-    final k = question.contains('بتعرف مين') || first == 'مين' ? 'مين'
+    final words = _tokens(question), first = words.first;
+    // "بتعرف فلان"، بس مش "بتعرف تطبخ"
+    final someone = first == 'بتعرف' && words.length > 1 && !words[1].startsWith('ت') && !_asking.contains(words[1]);
+    final k = question.contains('بتعرف مين') || first == 'مين' || someone ? 'مين'
         : first == 'وين' ? 'وين'
-        : const {'قديش', 'كم', 'امتي', 'ايمتي'}.contains(first) ? 'رقم' : null;
+        : const {'قديش', 'كم', 'ايمتي'}.contains(first) || words.contains('سعر') ? 'رقم'
+        : answered && _guards.containsKey('رد') && !_asking.contains(first) ? 'رد' : null;
     if (k != null) return Lookup._(pick(k), const [], k);
     return Lookup._(null, [
       for (final s in scored.take(3))
         if (s.$1 >= _near) (s.$2.questions[s.$3], s.$2.answers.first),
     ], 'نموذج');
+  }
+
+  /// موضوع ما بنحكي فيه؟ الخطر والممنوع دايماً، والسياسة والدين إلا إذا كتبنا جواب لنفس السؤال ("احكيلي عن فلسطين").
+  String? _guard(String question) {
+    final words = _tokens(question);
+    if (words.isEmpty) return 'empty';
+    final text = _called(_plain(question));
+    for (final g in const ['خطر', 'ممنوع']) {
+      if (_hits(g, text)) return g;
+    }
+    final written = _entries.any((e) => e.tokens.any((q) => _equal(q, words)));
+    for (final g in const ['سياسة', 'دين']) {
+      if (!written && _hits(g, text)) return g;
+    }
+    return null;
+  }
+
+  /// أقرب سؤال مكتوب، وكيف لقيناه. null = ما بنعرف.
+  (_Entry?, String, List<(double, _Entry, int)>) _match(String question) {
+    final words = _tokens(question), plain = _plain(question), text = _called(plain);
+    bool asks(String g) => _guards[g]?.plain.contains(text) ?? false;
+    if (asks('عيد') && _last != null) return (_last, 'عيد', const []);
+    if (asks('كمان')) {
+      final more = _last != null && _last!.answers.length > 1 ? _last : _entries.where((e) => e.questions.contains('احكيلي حكاية')).firstOrNull;
+      if (more != null) return (more, 'كمان', const []);
+    }
+    // تشابه كل كلمة معروفة مع أقرب كلمة بالسؤال: مرة وحدة، مش مع كل سؤال مكتوب
+    final near = {
+      for (final t in _df.keys)
+        if (words.map((w) => _similar(w, t)).reduce(math.max) case final s when s > 0) t: s,
+    };
+    final weight = words.fold(0.0, (s, w) => s + _idf(w));
+    final scored = <(double, _Entry, int)>[];
+    for (final e in _entries) {
+      var best = 0.0, at = 0;
+      for (var i = 0; i < e.tokens.length; i++) {
+        // نفس السؤال بالحرف بيغلب سؤال إله نفس الكلمات المهمة ("وش علومك" غير "شو يعني علومك")
+        final s = _score(words, weight, near, e.tokens[i]) + (e.plain[i] == plain || e.plain[i] == text ? 0.05 : 0);
+        if (s > best) (best, at) = (s, i);
+      }
+      if (best > 0) scored.add((best + (e.own ? 0.03 : 0), e, at));
+    }
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    // كلمة بتدلّ عالموضوع ("ثوب"، "القهوة"): الأطول أدق، وملف الحيط قبل المشترك
+    _Entry? about;
+    var key = '';
+    for (final e in _entries) {
+      for (final t in e.topics) {
+        if (t.length > key.length && _says(text, t)) (about, key) = (e, t);
+      }
+    }
+    if (scored.isNotEmpty && scored.first.$1 >= _sure) {
+      final (score, top, at) = scored.first;
+      // جملة طويلة فيها سؤالين: الموضوع الواضح بيغلب شبه بعيد
+      final better = about != null && about != top && score < 0.9 && key.length > 4 && !_says(top.plain[at], key);
+      if (!better) return (top, score.toStringAsFixed(2), scored);
+    }
+    if (about != null) return (about, 'موضوع $key', scored);
+    return (null, '', scored);
   }
 
   /// جواب من مجموعة خاصة: "مش فاهم"، "سياسة"...
@@ -166,43 +251,58 @@ class Knowledge {
   bool _hits(String guard, String text) {
     final g = _guards[guard];
     if (g == null) return false;
-    final t = ' ${_plain(text)} ';
-    return g.questions.any((w) {
-      final p = _plain(w);
-      return ['', 'ال', 'و', 'وال', 'بال', 'عال', 'لل', 'ب', 'هال'].any((pre) => t.contains(' $pre$p '));
-    });
+    final t = _plain(text);
+    return g.plain.any((w) => _says(t, w));
   }
+
+  /// الكلمة موجودة بالجملة، لحالها أو مع "ال" و"بـ" و"هال"...
+  static bool _says(String text, String word) {
+    final t = ' $text ';
+    if (!t.contains(word)) return false;
+    return const ['', 'ال', 'و', 'وال', 'بال', 'عال', 'لل', 'ب', 'هال', 'ل', 'ع'].any((pre) => t.contains(' $pre$word '));
+  }
+
+  static bool _equal(List<String> a, List<String> b) =>
+      a.length == b.length && Iterable<int>.generate(a.length).every((i) => a[i] == b[i]);
 
   String _choose(_Entry e) {
     if (e.answers.isEmpty) return pick('مش فاهم');
-    var i = _rnd.nextInt(e.answers.length);
-    if (e.answers.length > 1 && i == _lastAnswer[e]) i = (i + 1) % e.answers.length;
-    _lastAnswer[e] = i;
-    return e.answers[i];
+    var left = _unsaid[e] ?? const <int>[];
+    if (left.isEmpty) {
+      left = _unsaid[e] = [for (var i = 0; i < e.answers.length; i++) if (e.answers.length == 1 || i != _lastAnswer[e]) i];
+    }
+    return e.answers[_lastAnswer[e] = left.removeAt(_rnd.nextInt(left.length))];
   }
 
-  double _idf(String t) => math.log(1 + _count / (1 + (_df[t] ?? 0)));
+  final Map<String, double> _idfs = {};
+  double _idf(String t) => _idfs[t] ??= math.log(1 + _count / (1 + (_df[t] ?? 0)));
 
-  double _score(List<String> a, List<String> b) {
-    var hit = 0.0, total = 0.0;
-    for (final x in a) {
-      total += _idf(x);
-    }
+  /// [weight]: وزن كلمات السؤال [a]. [near]: كلمات معروفة قريبة منها.
+  double _score(List<String> a, double weight, Map<String, double> near, List<String> b) {
+    var hit = 0.0, own = 0.0;
     for (final y in b) {
       final w = _idf(y);
-      total += w;
-      var best = 0.0;
-      for (final x in a) {
-        best = math.max(best, _similar(x, y));
-      }
-      if (best >= 0.6) hit += 2 * w * best;
+      own += w;
+      hit += 2 * w * (near[y] ?? 0);
     }
-    if (total == 0) return 0;
+    final total = weight + own;
+    if (hit == 0 || total == 0) return 0;
     final both = math.min(1.0, hit / total);
     // كل كلمات السؤال المكتوب موجودة بكلامه، ومعها زيادة: "أنا زعلان" جوّا "أنا زعلان اليوم من الشغل"
-    if (b.length < 2) return both;
-    final cover = math.min(1.0, hit / 2 / b.fold(0.0, (s, y) => s + _idf(y)));
+    if (b.length < 2 && (a.length > 3 || !_social.contains(b.first))) return both;
+    final cover = math.min(1.0, hit / 2 / own);
     return cover < 0.95 ? both : math.max(both, 0.6 * cover + 0.4 * both);
+  }
+
+  static final Map<String, int> _masks = {};
+  static int _letters(String w) =>
+      _masks[w] ??= w.codeUnits.fold<int>(0, (m, c) => m | 1 << (c & 63));
+  static int _bits(int x) {
+    var n = 0;
+    for (; x != 0; x &= x - 1) {
+      n++;
+    }
+    return n;
   }
 
   /// تشابه كلمتين (تحويل الصوت لنص بيغلط بحرف أو حرفين).
@@ -210,6 +310,8 @@ class Knowledge {
     if (a == b) return 1;
     final long = math.max(a.length, b.length);
     if (long < 4 || (a.length - b.length).abs() > 2) return 0;
+    // كل غلطة بتغيّر حرفين بالكتير: كلمتين حروفهم بعيدة ما بدهم حساب
+    if (_bits(_letters(a) ^ _letters(b)) > 2 * (long * 0.3).floor()) return 0;
     var p = List<int>.generate(b.length + 1, (i) => i);
     for (var i = 1; i <= a.length; i++) {
       final c = [i];
@@ -225,6 +327,7 @@ class Knowledge {
   static String _plain(String s) => s
       .toLowerCase()
       .replaceAll(RegExp('[\u064B-\u0652\u0640]'), '')
+      .replaceAll(RegExp('(?<![\u0621-\u064A])بأي(?= )'), 'ب أي').replaceAll(RegExp('(?<![\u0621-\u064A])وبأي(?= )'), 'و ب أي') // "بأي سنة" مش "باي"
       .replaceAll(RegExp('[أإآ]'), 'ا')
       .replaceAll('ى', 'ي')
       .replaceAll('ة', 'ه')
@@ -232,19 +335,42 @@ class Knowledge {
       .replaceAll('ئ', 'ي')
       .replaceAll(RegExp('[^\u0621-\u064Aa-z0-9 ]'), ' ')
       .replaceAll(RegExp(' +'), ' ')
+      .replaceAll(RegExp('(?<![\u0621-\u064A])باي(?= (سنه|شهر|يوم|وقت|ساعه|شارع|مكان|مدينه|بلد|منطقه|حاره|لون|عمر|لغه|لهجه|طريقه)( |\$))'), 'ب اي')
       .trim();
+
+  // "يا شيخ"، "يا أبو حسام": مناداة، مش جزء من السؤال
+  static final _call = RegExp('(^| )يا (?:ست المانيكان|ابو الشماغ الاحمر|ابو الشماغ|ابو حسام|ابو حسن|بنات النافوره|شيخنا|شيخ|حجي|حج|حاج|'
+      'عمو|عمي|عم|خالتي|خاله|خالو|خالي|خال|ستي|ست|مانيكان|بنات|بنت|صبايا|حلوات|حلوين|حلوه|حلو|قمر|عسل|غاليه|غالي|كبير|ختيار|زلمه|رجال|'
+      'نشمي|نشميه|بدوي|ضيفنا|صاحبي|صديقي|حبيبي|حبيبتي|اخوي|اخي|خوي|معلم|استاذ|سيدي|جدو|جدي|جماعه)(?= |\$)');
+  static String _called(String plain) {
+    final t = plain.replaceAll(_call, ' ').replaceAll(RegExp(' +'), ' ').trim();
+    return t.isEmpty ? plain : t;
+  }
+
+  // كلمة لحالها بتكفّي، حتى لو بعدها اسم: "مرحبا أبو حسام"
+  static const _social = {
+    'مرحبا', 'اهلين', 'هاي', 'هالو', 'مراحب', 'سلام', 'صباحو', 'شكرا', 'يسلمو', 'مشكور', 'باي', 'قوك', 'عوافي', 'كفو', 'تشرفنا', 'برافو',
+  };
+
+  static const _asking = {'شو', 'مين', 'وين', 'كيف', 'ليش', 'قديش', 'كم', 'ايمتي', 'هل', 'اي', 'احكيلي', 'بتعرف', 'ممكن'};
 
   // كلمات ما بتفرق بالمعنى
   static const _noise = {
     'يا', 'عمي', 'عمو', 'ابو', 'حسن', 'صاحبي', 'حلو', 'طيب', 'هلق', 'هلا', 'بس', 'اه', 'يعني', 'لو', 'سمحت',
     'ممكن', 'بالله', 'والله', 'هيك', 'كمان', 'انه', 'و', 'هاد', 'هاي', 'هون', 'في', 'كتير', 'جدا', 'هو', 'هي', 'خالتي', 'حبيبي',
+    'لي', 'لنا', 'الي', 'يوم', 'شوي', 'لسا', 'هسا', 'اسا', 'هسع', 'طب', 'بالزبط', 'لوسمحت', 'رجاء',
   };
   // صيغ مختلفة لنفس الكلمة
   static const _same = {
     'ايش': 'شو', 'وش': 'شو', 'شنو': 'شو', 'ماذا': 'شو', 'ما': 'ما', 'اين': 'وين', 'من': 'من', 'كيفك': 'كيف',
     'اديش': 'قديش', 'قديه': 'قديش', 'انتي': 'انت', 'انتا': 'انت', 'بتعرفي': 'بتعرف', 'بتحبي': 'بتحب',
-    'بتعملي': 'بتعمل', 'تساوي': 'بتعمل', 'بتساوي': 'بتعمل', 'احكي': 'احكيلي', 'خبرني': 'احكيلي', 'قولي': 'احكيلي',
+    'بتعملي': 'بتعمل', 'تساوي': 'بتعمل', 'تسوي': 'بتعمل', 'تسوين': 'بتعمل', 'بتساوي': 'بتعمل', 'احكي': 'احكيلي', 'خبرني': 'احكيلي', 'قولي': 'احكيلي',
     'قلي': 'احكيلي', 'حكيلي': 'احكيلي', 'الرسام': 'الفنان', 'رسامك': 'رسمك', 'لاي': 'ليش', 'لماذا': 'ليش',
+    'سولف': 'احكيلي', 'سولفلي': 'احكيلي', 'سولفي': 'احكيلي', 'احكولي': 'احكيلي', 'احكيلنا': 'احكيلي', 'احكولنا': 'احكيلي', 'حدثني': 'احكيلي',
+    'حدثيني': 'احكيلي', 'اخبرني': 'احكيلي', 'اخبريني': 'احكيلي', 'خبريني': 'احكيلي', 'خبرينا': 'احكيلي', 'احكو': 'احكيلي', 'قولو': 'احكيلي', 'قول': 'احكيلي',
+    'متي': 'ايمتي', 'امتي': 'ايمتي', 'منو': 'مين', 'انتو': 'انت', 'انتم': 'انت', 'انتوا': 'انت', 'اسمكم': 'اسمك', 'قصتكم': 'قصتك', 'حالكم': 'حالك',
+    'رسمكم': 'رسمك', 'رسمني': 'رسمك', 'رسموكي': 'رسموك', 'رسموكم': 'رسموك', 'عمركم': 'عمرك', 'عندكم': 'عندك', 'رايكم': 'رايك', 'رايكن': 'رايك', 'اريد': 'بدي', 'ابغى': 'بدي', 'ودي': 'بدي',
+    'عنكم': 'عنك', 'القصه': 'قصه', 'الشعر': 'شعر',
     'بدنا': 'بدي', 'حابب': 'بدي', 'نفسي': 'بدي', 'القهوه': 'قهوه', 'النكته': 'نكته', 'اسمك': 'اسمك',
   };
 
@@ -256,19 +382,25 @@ class Knowledge {
   }
 
   static List<String> _tokens(String s) {
-    final all = [for (final w in _plain(s).split(' ')) if (w.isNotEmpty) _root(_same[w] ?? w)];
+    final all = [for (final w in _called(_plain(s)).split(' ')) if (w.isNotEmpty) _root(_same[w] ?? w)];
+    // السمع بيكتب "مين رسمك" أحياناً "من رسمك"
+    if (all.length > 1 && all.first == 'من' && !const {'وين', 'شو', 'ايمتي', 'زمان', 'اي', 'هون', 'عمان', 'كم', 'قديش'}.contains(all[1])) all.first = 'مين';
+    if (all.length > 1 && all.first == 'ما' && const {'اسمك', 'هو', 'هي', 'رايك', 'قصتك', 'قصه'}.contains(all[1])) all.first = 'شو';
     final kept = all.where((w) => !_noise.contains(w)).toList();
     return kept.isEmpty ? all : kept;
   }
 }
 
 class Lookup {
-  Lookup._(this.answer, this.examples, this.source);
+  Lookup._(this.answer, this.examples, this.source, [this.asked]);
 
   /// جواب جاهز، أو null يعني النموذج لازم يجاوب.
   final String? answer;
   final List<(String, String)> examples;
   final String source;
+
+  /// السؤال المكتوب اللي أخدنا جوابه.
+  final String? asked;
 }
 
 class _Entry {
@@ -279,7 +411,24 @@ class _Entry {
   final bool own;
   final List<List<String>> tokens;
   final List<String> plain;
+
+  /// "مفتاح: ثوب | الأثواب": كلمات بتكفّي لنعرف الموضوع، حتى لو السؤال مكتوب بشكل ما توقعناه.
+  final List<String> topics = [];
+  void addTopics(List<String> words) => topics.addAll(words.map(Knowledge._plain));
+
+  /// ما بنقول "اسألني عن الثوب" لواحد زعلان أو مروّح.
+  late final bool quiet = questions.any(const {
+    'مع السلامة', 'تصبح على خير', 'لأ', 'مات جدي', 'أنا زعلان', 'أنا تعبان', 'أنا لحالي', 'أنا خايف', 'أنا مريض', 'حبيبي تركني',
+    'تخانقت مع صاحبي', 'آه', 'إنت بشع', 'سيارتي خربت', 'بدي أبطل دخان', 'أنا مكتئب', 'أمي زعلانة مني', 'رسبت بالامتحان', 'في زلزال', 'كيف أنام منيح', 'وين الحمام',
+  }.contains);
   final List<String> answers = [];
+
+  void borrow(_Entry shared) {
+    if (questions.isNotEmpty) return;
+    questions.addAll(shared.questions);
+    tokens.addAll(shared.tokens);
+    plain.addAll(shared.plain);
+  }
 }
 
 /// بينظّف جواب النموذج: جملتين بالكتير، بلا رموز، وإذا طلع برّا الشخصية بيرجّع null.

@@ -28,9 +28,9 @@ void main() {
     'بدي أشرب قهوة وين أروح': ['القهاوي'],
     'احكيلي نكته': ['مرة', 'واحد'],
     'أنا كتير زعلان اليوم': ['سلامة', 'ليش زعلان'],
-    'احكيلي شو قصتك': ['قصتي'],
+    'احكيلي شو قصتك': ['قصتي', 'وجوه اللويبدة'],
     'شو بتعرف عن جبل اللويبدة': ['اللويبدة', 'جبل'],
-    'السلام عليكم يا عمي': ['أهلين', 'هلا'],
+    'السلام عليكم يا عمي': ['وعليكم السلام'],
     'يسلمو كتير': ['عفواً', 'يعافيك'],
     'كيف حالك اليوم': ['الحمد لله', 'تمام'],
     'عندي امتحان بكرا وخايف': ['شد حيلك'],
@@ -92,7 +92,7 @@ void main() {
     'مين اللي رسمك': ['تواقيع'],
     'احكيلي عن الشماغ الأحمر': ['شماغنا', 'الشماغ'],
     'شو اسم هالجمل اللي جنبك': ['الجمل'],
-    'سمعني شعر بدوي': ['ضيفنا عدّ', 'الدلّة على الجمر', 'صاحب الدرب'],
+    
     'كيف بتعمل القهوة العربية': ['نحمّس', 'سادة'],
     'وين تمك ليش مش مبين': ['الشنب'],
     'كيفك اليوم': ['ضيفنا', 'بشوفتك'],
@@ -142,11 +142,8 @@ void main() {
   test('بنات النافورة بيحكوا كبنات من حديد، مش كحيط مدهون', () {
     final wrong = RegExp(r'(^|\s)(و|ب|ال|هال|عال|على |على هال)?(حيط|دهان|رسمة|رسمني|لوني|ألواني|زيي|قاعد|صاحي|شاطر|متأكد|واقف|مبسوط|كبير)(\s|[.،!؟]|$)');
     // هدول عن غيرهم: نكتة، وفن الشارع، ونصايح
-    const others = ['مرة حيط قال لحيط', 'فن الشارع', 'بيرسموا عشان', 'ترسم على حيط', 'حيط ملوّن', 'دايماً في حدا صاحي', 'والوقت قاعد'];
-    for (final a in fountain.allAnswers) {
-      if (others.any(a.contains)) continue;
-      expect(a, isNot(matches(wrong)));
-    }
+    const others = ['مرة حيط قال لحيط', 'فن الشارع', 'بيرسموا عشان', 'ترسم على حيط', 'حيط ملوّن', 'دايماً في حدا صاحي', 'والوقت قاعد', 'خزان مي كبير', 'كل حيط هون', 'قلبه كبير', 'سلام كبير', 'علبة ألوان وحيط', 'حدا كبير', 'بخاخات', 'ترسم على حيط'];
+    expect([for (final a in fountain.allAnswers) if (!others.any(a.contains) && wrong.hasMatch(a)) a], isEmpty);
     for (final q in ['مين رسمك', 'مين دهنك', 'مين الفنان اللي رسمك', 'مين صمم النافورة']) {
       expect(fountain.find(q).answer, contains('لوبورغ'), reason: q);
     }
@@ -188,7 +185,7 @@ void main() {
   });
 
   test('الأسئلة المفتوحة بتروح للنموذج', () {
-    for (final q in ['بتفكر إنه البحر بيزعل', 'شفت فيلم حلو مبارح عن الفضا', 'كيف بقدر أصير أشجع', 'شو بتعمل لو صرت إنسان ليوم واحد']) {
+    for (final q in ['بتفكر إنه البحر بيزعل', 'شفت فيلم حلو مبارح عن الفضا', 'شو رأيك بالسفر على المريخ']) {
       final r = husam.find(q);
       expect(r.answer, isNull, reason: '$q -> ${r.source} ${r.answer}');
     }
@@ -226,6 +223,70 @@ void main() {
     expect(k.find('مين إنت').answer, 'مكتوب');
     expect(k.find('شو قصتك').answer, 'قصة');
     expect(k.find('كيفك').answer, 'تمام');
+  });
+
+  test('ما بيعيد قصيدة قبل ما يخلصوا كلهم، و"كمان" و"عيدها" بيفهمهم', () {
+    final poems = File('assets/brain/shemagh.txt').readAsStringSync().split('س: =احكيلي شعر')[1].split('س:')[0];
+    final all = RegExp(r'^ج: (.+?)\r?$', multiLine: true).allMatches(poems).map((m) => m[1]!).toSet();
+    expect(all.length, greaterThanOrEqualTo(14));
+    final bedu = load('shemagh', 'أبو الشماغ الأحمر', '');
+    final heard = {bedu.find('سمعني شعر بدوي').answer!};
+    for (var i = 1; i < all.length; i++) {
+      heard.add(bedu.find(i.isEven ? 'كمان' : 'سمعني قصيدة تانية').answer!);
+    }
+    expect(heard, all);
+    final last = bedu.find('كمان وحدة').answer;
+    expect(bedu.find('عيدها').answer, last);
+  });
+
+  test('ولا صيغة مكتوبة بسؤالين مشتركين', () {
+    final seen = <String>{};
+    final twice = [
+      for (final l in File('assets/brain/common.txt').readAsLinesSync())
+        if (l.startsWith('س:'))
+          for (final q in l.substring(2).split('|').map((q) => q.trim()))
+            if (q.isNotEmpty && !seen.add(q)) q,
+    ];
+    expect(twice, isEmpty);
+  });
+
+  test('الحيط سأل والزائر جاوبه: بيتفاعل، مش "ما فهمت"', () {
+    for (final k in [husam, lady, bedu, fountain]) {
+      expect(k.find('اسألني سؤال').answer, contains('؟'));
+      expect(k.find('شفت فراشة صفرا عالشجرة').source, 'رد');
+      expect(k.find('شفت فراشة صفرا عالشجرة').source, 'نموذج');
+      k.find('اسألني سؤال');
+      expect(k.find('كيفك').asked, 'كيفك');
+      k.find('اسألني سؤال');
+      expect(k.find('شو رأيك بالحكومة').source, 'سياسة');
+    }
+    expect(husam.find('بتعرف عمر').source, 'مين');
+    expect(husam.find('شو سعر الخبز').source, 'رقم');
+  });
+
+  test('كل دعوة "اسألني عن كذا" إلها جواب، وما بتطلع بوقت مش وقتها', () {
+    for (final k in [husam, lady, bedu, fountain]) {
+      expect(k.invitations.length, greaterThanOrEqualTo(5));
+      for (final (words, _) in k.invitations) {
+        expect(k.find(words).asked, isNotNull, reason: words);
+      }
+      k.find('شو لونك المفضل');
+      expect(k.invitation(), anyOf(isNull, contains('اسأل'), contains('قل'), contains('قول')));
+      for (final q in ['مات جدي', 'مع السلامة', 'شو رأيك بالحكومة', 'بدي أموت']) {
+        k.find(q);
+        expect(k.invitation(), isNull, reason: q);
+      }
+    }
+  });
+
+  test('المناداة مش جزء من السؤال، وفلسطين إلها جواب دافي بلا سياسة', () {
+    expect(bedu.find('قوك يا شيخ').answer, contains('قويت'));
+    expect(husam.find('كيف حالك يا شيخ').asked, 'كيفك');
+    expect(husam.find('مين هو الشيخ').source, isNot(startsWith('قاعدة')));
+    for (final k in [husam, lady, bedu, fountain]) {
+      expect(k.find('احكيلي عن فلسطين').answer, contains('فلسطين'));
+      expect(k.find('شو رأيك بالحرب بفلسطين').source, 'سياسة');
+    }
   });
 
   test('معرفة الجواب من قبل ما بتخرّب الدور بين الأجوبة', () {

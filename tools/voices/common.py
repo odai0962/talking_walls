@@ -1,5 +1,5 @@
 """Shared by the voice tools. TW_VOICES is a folder outside the project with `models/` in it and room for takes (`work/`)."""
-import json, os, re, sys, time
+import json, os, re, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.dirname(os.path.dirname(HERE))
@@ -14,7 +14,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 # How the model should read a word. It already says qaf as a hamza (Amman), except in "قصة".
 # The Bedouin voice says it as g: spelled with the Persian gaf.
 NAMES = {'Snarf': 'سنارف', 'Colectivo Tlatoa': 'كوليكتيفو تلاتوا'}
-AMMAN = {'قصة': 'أصّة', 'قصتي': 'أصتي', **NAMES}
+AMMAN = {'قصة': 'أصّة', 'قصتي': 'أصتي', 'قويت': 'گويت', 'المدرقة': 'المدرگة', 'خلقة': 'خلگة', **NAMES}  # a greeting and two dresses keep their g
 BEDOUIN = {'بيت الشعر من شعر الماعز': 'بيت الشَعَر من شَعَر الماعز', 'القهوة': 'الگَهوَة', 'والقهوة': 'والگَهوَة', 'قهوة': 'گَهوَة', 'وش': 'وِش', 'هسّع': 'هَسَّع'}
 KEEP_QAF = {'التطبيق', 'والتطبيق'}
 WORD = '[\u0621-\u0652]'
@@ -65,6 +65,20 @@ def save(path, data):
             if wait is None:
                 raise
             time.sleep(wait)
+
+
+def cool(top=90, rest=75):
+    """Full speed, unless the graphics card gets as hot as it may ever be: then it waits until it has cooled down."""
+    def now():
+        try:
+            return int(subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu', '--format=csv,noheader'], capture_output=True, text=True, timeout=10).stdout.split()[0])
+        except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+            return 0
+    hot = now()
+    if hot >= top:
+        print('resting at', hot, 'degrees', flush=True)
+        while now() > rest:
+            time.sleep(5)
 
 
 def takes(folder):

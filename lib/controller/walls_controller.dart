@@ -60,6 +60,8 @@ List<(LineSpec, VoiceSpec)> fixedLines(WallSpec wall) {
         for (final key in defaultChatLines.keys)
           // بيسلّم بس اللي بيبلّش بالسلام، مش بقصة
           if (key != 'greeting' || wall.type == WallType.chat) (chatLine(wall, key), v),
+    if (wall.lines['invite'] case final invite?)
+      for (final v in voices) (invite, v),
   ];
 }
 
@@ -86,6 +88,9 @@ class WallSession {
   bool storyStarted = false;
   bool storyDone = false;
   bool restored = false;
+
+  /// كم جواب صار من آخر "اسألني عن كذا".
+  int sinceInvitation = 1;
   final List<ChatTurn> history = [];
 }
 
@@ -604,29 +609,35 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (s.storyStarted && !s.storyDone && s.player.isLoaded) {
         mode = WallMode.story;
-        _listenForEnd(s, WallMode.storyDone, isStory: true);
+        _listenForEnd(s, WallMode.storyDone, isStory: true, then: micDenied ? null : wall.lines['invite']);
         await s.player.resume();
         _log('كمّل من ${_fmt(s.player.position)}');
         notifyListeners();
         return;
       }
       await _playLine(s, story, gen,
-          pending: WallMode.story, during: WallMode.story, after: WallMode.storyDone, isStory: true);
+          pending: WallMode.story, during: WallMode.story, after: WallMode.storyDone, isStory: true, then: micDenied ? null : wall.lines['invite']);
     } else {
       s.history.clear();
       await _playLine(s, _line(wall, 'greeting'), gen,
-          pending: WallMode.greeting, during: WallMode.greeting, after: WallMode.idle);
+          pending: WallMode.greeting, during: WallMode.greeting, after: WallMode.idle, then: wall.lines['invite']);
     }
   }
 
   String _fmt(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
 
-  void _listenForEnd(WallSession s, WallMode after, {bool isStory = false}) {
+  /// [then]: جملة ورا هاي على طول ("اسألني عن كذا").
+  void _listenForEnd(WallSession s, WallMode after, {bool isStory = false, LineSpec? then}) {
     final gen = _gen;
     s.completion?.cancel();
     s.completion = s.player.completed.listen((_) {
       if (gen != _gen) return;
       if (isStory) s.storyDone = true;
+      if (then != null) {
+        _log('وبعدها: ${then.text}');
+        unawaited(_playLine(s, then, gen, during: isStory ? WallMode.speaking : mode, after: after));
+        return;
+      }
       mode = after;
       subtitle = null;
       if (_manual && !_tracked.contains(s.wall.id)) {
@@ -646,6 +657,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     required WallMode after,
     bool keep = true,
     bool isStory = false,
+    LineSpec? then,
   }) async {
     if (pending != null) {
       mode = pending;
@@ -688,7 +700,7 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
       s.storyStarted = true;
       s.storyDone = false;
     }
-    _listenForEnd(s, after, isStory: isStory);
+    _listenForEnd(s, after, isStory: isStory, then: then);
     mode = during;
     await s.player.playFromStart();
     notifyListeners();
@@ -903,9 +915,12 @@ class WallsController extends ChangeNotifier with WidgetsBindingObserver {
     while (s.history.length > settings.chatHistoryTurns * 2) {
       s.history.removeRange(0, 2);
     }
+    // جواب آه وجواب لأ: بيعزمه يسأل عن إشي تاني بيعرفه
+    final invitation = s.sinceInvitation > 0 ? wall.knowledge?.invitation() : null;
+    s.sinceInvitation = invitation == null ? s.sinceInvitation + 1 : 0;
     // بيضل يفكّر لحد ما الصوت يجهز. الأجوبة المكتوبة بينحفظ صوتها، فالمرة الجاي بتطلع فوراً
     await _playLine(s, LineSpec(text: reply, audio: wall.real[reply]), gen,
-        during: WallMode.speaking, after: _rest(wall), keep: fixed);
+        during: WallMode.speaking, after: _rest(wall), keep: fixed, then: invitation == null ? null : LineSpec(text: invitation));
     _log('سرعة الرد: السمع $heardIn ms، والصوت ${clock.elapsedMilliseconds - heardIn} ms');
   }
 

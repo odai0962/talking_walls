@@ -14,7 +14,7 @@ import torch
 import omnivoice.models.omnivoice as om
 from omnivoice import OmniVoice
 
-from common import MODELS, REAL, VOICES, WORK, load, recorded, said, sample, spell
+from common import MODELS, REAL, VOICES, WORK, cool, load, recorded, said, sample, spell
 
 name, only = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None
 out = os.path.join(WORK, name)
@@ -125,6 +125,8 @@ for pair in jobs:
         sf.write(part, together(sounds[k]), 24000)
         os.replace(part, os.path.join(out, k + '.wav'))
     at += len(pair)
+    if at % 10 < 2:
+        cool()
     if at % 20 < 2:
         print(at, '/', len(ids), round((time.time() - start) / at, 1), 's each', flush=True)
 print('done')

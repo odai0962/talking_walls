@@ -15,11 +15,16 @@ from master import master
 
 
 # the listener writes some words the way books do, or as digits: not a mistake
-SAME = [('على ال', 'عال'), ('هذا', 'هاد'), ('هلأ', 'هلق'), ('اثنين', 'تنين'), ('ثلاثة', 'تلاتة'), ('9-1-1', 'تسعة واحد واحد'), ('2016', 'ألفين وستعش'), ('ظ', 'ض'), ('ذ', 'د'), ('ث', 'ت'), ('Snarf', 'سنارف'), ('Colectivo Tlatoa', 'كوليكتيفو تلاتوا')]
+SAME = [('على ال', 'عال'), ('هذا', 'هاد'), ('هلأ', 'هلق'), ('اثنين', 'تنين'), ('ثلاثة', 'تلاتة'), ('هالساعة', 'هسع'), ('هالسع', 'هسع'), ('9-1-1', 'تسعة واحد واحد'), ('ظ', 'ض'), ('ذ', 'د'), ('ث', 'ت'), ('Snarf', 'سنارف'), ('Colectivo Tlatoa', 'كوليكتيفو تلاتوا')]
+
+
+NUMBERS = {'2024': 'ألفين وأربعة وعشرين', '2016': 'ألفين وستعش', '1872': 'ألف وتمنمية واتنين وسبعين', '9000': 'تسعة آلاف', '6000': 'ستة آلاف', '2000': 'ألفين', '1300': 'ألف وتلتمية', '911': 'تسعة واحد واحد',
+           '150': 'مية وخمسين', '100': 'مية', '89': 'تسعة وتمانين', '50': 'خمسين', '25': 'خمسة وعشرين', '20': 'عشرين', '13': 'تلاتعش', '11': 'احداعش', '9': 'تسعة', '6': 'ستة', '5': 'خمسة', '3': 'تلاتة', '2': 'تنين', '1': 'واحد'}
 
 
 def plain(t):
     t = re.sub(r'[\u064b-\u0652\u0670\u0640]', '', t)
+    t = re.sub(r'\d+', lambda m: NUMBERS.get(m[0], m[0]), t).replace('الـ ', 'ال')
     for a, b in SAME:
         t = t.replace(a, b)
     t = re.sub('[أإآٱ]', 'ا', t).replace('ى', 'ي').replace('ة', 'ه').replace('ؤ', 'و').replace('ئ', 'ي').replace('گ', 'ق')
@@ -145,13 +150,18 @@ def main():
     print(len(best), 'of', len(want), 'have a take;', len(weak), 'to record again')
     save(os.path.join(WORK, 'weak.json'), weak)
     save(os.path.join(WORK, 'qaf.json'), q)
+    chosen, inside = {k: r['take'] for k, r in best.items()}, os.path.join(WORK, 'written.json')
+    save(os.path.join(WORK, 'best.json'), chosen)
     if '--write' in sys.argv:
         os.makedirs(SAID, exist_ok=True)
         with ProcessPoolExecutor(4) as pool:
-            list(pool.map(write, [(recorded(k, want[k]['voice']), os.path.join(WORK, r['take'], k + '.wav'), want[k]['voice'] not in REAL) for k, r in best.items()], chunksize=8))
+            old = load(inside)  # what the app has already does not have to be made again
+            new = [k for k in best if old.get(k) != chosen[k] or not os.path.exists(recorded(k, want[k]['voice']))]
+            list(pool.map(write, [(recorded(k, want[k]['voice']), os.path.join(WORK, chosen[k], k + '.wav'), want[k]['voice'] not in REAL) for k in new], chunksize=8))
+            save(inside, chosen)
         extra = [n for n in os.listdir(SAID) if n.endswith('.wav') and n[:-4] not in want]
         size = sum(os.path.getsize(os.path.join(SAID, n)) for n in os.listdir(SAID))
-        print(len(best), 'written,', round(size / 1e6, 1), 'MB;', len(extra), 'files no sentence needs any more:', ' '.join(extra[:20]))
+        print(len(new), 'written,', round(size / 1e6, 1), 'MB;', len(extra), 'files no sentence needs any more:', ' '.join(extra[:20]))
 
 
 if __name__ == '__main__':

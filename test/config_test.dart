@@ -27,8 +27,8 @@ void main() {
     const how = 'سجّل الناقص: README ← "كيف بنسجّل الأصوات"';
     expect({for (final w in wanted.entries) if (!files.contains(w.key)) w.value}, isEmpty, reason: how);
     // القصة، وكلام البنات بأصواتهم الأربعة
-    expect(fixedLines(config.wall('mannequin')!).length, 6);
-    expect(fixedLines(config.wall('fountain')!).length, 28);
+    expect(fixedLines(config.wall('mannequin')!).length, 7);
+    expect(fixedLines(config.wall('fountain')!).length, 32);
     // كل بنت إلها صوتها
     expect({for (final f in config.wall('fountain')!.figures) f.voice.said}, hasLength(4));
   });

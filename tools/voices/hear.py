@@ -7,7 +7,7 @@ import os, sys, time
 import numpy as np
 import soundfile as sf
 
-from common import HOME, WORK, load, save, takes
+from common import HOME, WORK, cool, load, save, takes
 
 for d in os.environ.get('TW_CUDA', '').split(os.pathsep):
     if d:
@@ -27,6 +27,7 @@ for name in sys.argv[1:]:
         x = (np.fft.irfft(np.fft.rfft(x)[:n // 2 + 1], n) * n / len(x)).astype('f4')
         heard[k] = ' '.join(s.text.strip() for s in model.transcribe(x, language='ar', beam_size=5, condition_on_previous_text=False)[0])
         if i % 25 == 24:
+            cool()
             save(path, heard)
             print(name, i + 1, '/', len(todo), round((time.time() - start) / (i + 1), 2), 's each', flush=True)
     save(path, heard)

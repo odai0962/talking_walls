@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -10,6 +11,24 @@ import 'package:talking_walls/voice/engine.dart';
 import 'package:talking_walls/voice/jordanian.dart';
 import 'package:talking_walls/voice/studio.dart';
 import 'package:talking_walls/voice/tashkeel.dart';
+
+/// الجمل اللي فيها صوت مش معروف. التشكيل مرة وحدة لكل جملة، للصوتين.
+Future<List<String>> _strangeSounds(List<String> texts, Map<PhonemeStyle, Set<int>> knownBy) => Isolate.run(() {
+      final phonemes = JordanianPhonemizer(_OnceTashkeel(ByteData.sublistView(File('assets/voice/tashkeel.bin').readAsBytesSync())));
+      return [
+        for (final t in texts)
+          for (final MapEntry(key: style, value: known) in knownBy.entries)
+            for (final s in phonemes(t, style))
+              if (s.runes.any((r) => !known.contains(r))) '${style == PhonemeStyle.kareem ? 'kareem' : 'nabra'}: $t ← ${s.runes.where((r) => !known.contains(r)).map(String.fromCharCode).toSet()}',
+      ];
+    });
+
+class _OnceTashkeel extends Tashkeel {
+  _OnceTashkeel(super.data);
+  final _done = <String, String>{};
+  @override
+  String call(String text) => _done[text] ??= super.call(text);
+}
 
 void main() {
   final tashkeel = Tashkeel(ByteData.sublistView(File('assets/voice/tashkeel.bin').readAsBytesSync()));
@@ -117,27 +136,27 @@ void main() {
     expect(say('😊 !'), isEmpty);
   });
 
-  test('كل الأصوات اللي بنطلّعها الصوتين بيعرفوها', () {
-    final texts = [
+  test('كل الأصوات اللي بنطلّعها الصوتين بيعرفوها', () async {
+    final texts = {
       for (final f in Directory('assets/brain').listSync().whereType<File>())
         for (final l in f.readAsLinesSync())
           if (l.startsWith('ج:')) l.substring(2),
       'أبجد هوز حطي كلمن سعفص قرشت ثخذ ضظغ آه؟ مؤمن شيء، لؤلؤ؛ ڤيلا',
-    ];
+    }.toList();
+    final knownBy = <PhonemeStyle, Set<int>>{};
     for (final (file, style) in [('kareem', PhonemeStyle.kareem), ('nabra', PhonemeStyle.nabra)]) {
       final tokens = File('assets/voice/$file.tokens.txt');
       if (!tokens.existsSync()) {
         markTestSkipped('ملفات الأصوات مش نازلة: dart run tools/get_voices.dart');
         return;
       }
-      final known = {for (final l in tokens.readAsLinesSync()) if (l.isNotEmpty) l.runes.first};
-      for (final t in texts) {
-        for (final s in phonemes(t, style)) {
-          expect(s.runes.where((r) => !known.contains(r)).map(String.fromCharCode).toSet(), isEmpty, reason: '$file: $t');
-        }
-      }
+      knownBy[style] = {for (final l in tokens.readAsLinesSync()) if (l.isNotEmpty) l.runes.first};
     }
-  });
+    // آلاف الجمل، والمُشكِّل بطيء: بنقسمهم على كم معالج
+    const parts = 6;
+    final strange = await Future.wait([for (var i = 0; i < parts; i++) _strangeSounds([for (var k = i; k < texts.length; k += parts) texts[k]], knownBy)]);
+    expect(strange.expand((s) => s), isEmpty);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('ملف WAV بينقرأ، والطبقة بتغيّر الطول', () {
     final x = Float32List.fromList([for (var i = 0; i < 22050; i++) 0.2 * math.sin(i * 0.06)]);
