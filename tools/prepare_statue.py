@@ -6,7 +6,9 @@
   3. colmap poisson_mesher --input_path <work>/cut.ply --output_path <work>/mesh.ply --PoissonMeshing.depth 10 --PoissonMeshing.trim 6
      colmap mesh_simplifier --input_path <work>/mesh.ply --output_path <work>/small.ply
   4. python tools/prepare_statue.py statue <work> <sparse> <images> assets/walls/fountain.statue   الشكل والمفاصل والألوان
-  5. python tools/prepare_statue.py views  <work> <sparse> <images> <wv.dll> assets/walls/fountain.views   للتعرّف
+  5. python tools/prepare_statue.py weights <xfeat.pt> <eye.f32>      أوزان الشبكة (native/wallvision/eye.h)، مرة وحدة، بدها torch
+  6. python tools/prepare_statue.py views  <work> <sparse> <images> <wv.dll> <eye.f32> assets/walls/fountain.views [<more>]   للتعرّف
+     <more>: مجلد صور من أوقات ثانية (x.jpg + x.npz فيه مكان الكاميرا)، عشان تعرفها الشبكة بكل إضاءة
 
 أماكن المفاصل والوجوه بـ tools/fountain.json، بالمتر من نص النافورة.
 
@@ -999,13 +1001,94 @@ def look(d, x, y):
     return np.where(ok & (z.min(0) > 0) & (z.max(0) - z.min(0) < 0.03), z[0], 0)
 
 
-def views(work, sparse, images, dll, out, size=560):
+LAYERS = ['skip1.1', *('block1.%d' % i for i in range(4)), *('block2.%d' % i for i in range(2)), *('block3.%d' % i for i in range(3)),
+          *('block4.%d' % i for i in range(3)), *('block5.%d' % i for i in range(4)), *('block_fusion.%d' % i for i in range(3)),
+          *('heatmap_head.%d' % i for i in range(3)), *('keypoint_head.%d' % i for i in range(4))]
+
+
+def weights(pt, out):
+    """أوزان XFeat (github.com/verlab/accelerated_features، رخصة Apache 2.0) بالترتيب اللي بتقراه eye.h."""
+    import torch
+    w = {k: v.numpy() for k, v in torch.load(pt, map_location='cpu', weights_only=True).items()}
+    parts = []
+    for n in LAYERS:
+        if n + '.weight' in w:
+            a, b = w[n + '.weight'], w[n + '.bias']
+        else:  # التطبيع جزء من الأوزان نفسها
+            k = 1 / np.sqrt(w[n + '.layer.1.running_var'] + 1e-5)
+            a, b = w[n + '.layer.0.weight'] * k[:, None, None, None], -w[n + '.layer.1.running_mean'] * k
+        parts += [a.ravel(), b.ravel()]
+    np.concatenate(parts).astype('<f4').tofile(out)
+
+
+def sides(shots, rec, images, depth, lib, net, frame, more=None, step=15, most=600):
+    """اللي بتشوفه الشبكة من كل جهة، من قريب ومن بعيد: [(العين، النقاط، وين انشافت منه، الأوصاف)]."""
+    import ctypes as C
+    R, o, s = frame
+    chosen = []
+    for a in range(0, 360, step):
+        for near in (True, False):
+            g = [t for t in shots if abs((t[2] - a + 180) % 360 - 180) <= 8 and (t[3] < 3.4) == near]
+            if g:
+                t = min(g, key=lambda t: abs((t[2] - a + 180) % 360 - 180))
+                if not any(t is c for c in chosen):
+                    chosen.append(t)
+    out, todo = [], []
+    for i, e, angle, far in chosen:
+        img = cv2.imread(os.path.join(images, i.name), 0)
+        cam = rec.cameras[i.camera_id]
+        f, cx, cy, k1 = cam.params if len(cam.params) == 4 else (*cam.params[:1], *cam.params[-2:], 0)
+        q = img.shape[1] / cam.width
+        A = np.array([[f * q, 0, cx * q - 0.5], [0, f * q, cy * q - 0.5], [0, 0, 1.0]])
+        T = i.cam_from_world().matrix()
+        todo.append((i.name, img, A, k1, np.column_stack([T[:, :3] @ R.T, (T[:, :3] @ o + T[:, 3]) * s])))
+    # صور من أيام وإضاءة ثانية: x.jpg وجنبها x.npz فيه K (fx fy cx cy) وP (3x4، بالمتر من نص النافورة)
+    for n in sorted(os.listdir(more)) if more else []:
+        if n.endswith('.npz'):
+            z = np.load(os.path.join(more, n))
+            fx, fy, cx, cy = z['K']
+            todo.append((n, cv2.imread(os.path.join(more, n[:-4] + '.jpg'), 0), np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]]), 0.0, z['P']))
+    for name, img, A, k1, P in todo:
+        e = -P[:, :3].T @ P[:, 3]
+        angle, far, f = np.degrees(np.arctan2(e[0], e[2])) % 360, np.hypot(e[0], e[2]), A[0, 0]
+        down = P[:, :3] @ np.array([0, 1.0, 0])
+        turn = int(round(-np.degrees(np.arctan2(down[0], down[1])) / 90)) % 4  # الشبكة بدها الصورة واقفة
+        row = []
+        for tall in (1100, 620, 350):  # طول النافورة بالصورة
+            g = tall / (f / far * 2.3)
+            if g > 1.05:
+                continue
+            w, h = int(img.shape[1] * g), int(img.shape[0] * g)
+            K = np.array([f * g, f * g, (A[0, 2] + 0.5) * g - 0.5, (A[1, 2] + 0.5) * g - 0.5])
+            soft = cv2.GaussianBlur(img, (0, 0), 0.45 / g) if g < 1 else img
+            mx, my = cv2.initUndistortRectifyMap(A, np.array([k1, 0, 0, 0.0]), None, np.array([[K[0], 0, K[2]], [0, K[1], K[3]], [0, 0, 1]]), (w, h), cv2.CV_32FC1)
+            up = np.ascontiguousarray(np.rot90(cv2.remap(soft, mx, my, cv2.INTER_LINEAR), turn))
+            at, de = np.zeros((2500, 2), np.float32), np.zeros((2500, 64), np.float32)
+            n = lib.wv_look(net.ctypes.data_as(C.POINTER(C.c_float)), up.ctypes.data_as(C.POINTER(C.c_uint8)), up.shape[1], up.shape[0], up.shape[1], 2500,
+                            at.ctypes.data_as(C.POINTER(C.c_float)), de.ctypes.data_as(C.POINTER(C.c_float)))
+            x, y = at[:n].astype(float).T
+            x, y = {0: (x, y), 1: (w - 1 - y, x), 2: (w - 1 - x, h - 1 - y), 3: (y, h - 1 - x)}[turn]
+            zz = look(depth(K, P, w, h), x, y)
+            X = (np.stack([(x - K[2]) / K[0] * zz, (y - K[3]) / K[1] * zz, zz], 1) - P[:, 3]) @ P[:, :3]
+            ok = np.flatnonzero((zz > 0) & (X[:, 1] < 1.1))
+            if len(ok) > most:
+                ok = np.random.default_rng(len(out)).permutation(ok)[:most]
+            out.append((e, X[ok], unit(e - X[ok]), np.clip(np.round(de[ok] * 127), -127, 127).astype(np.int8)))
+            row.append(len(ok))
+        print('%3d° %.1f م  %s  للشبكة %s' % (angle, far, name, row))
+    return out
+
+
+def views(work, sparse, images, dll, net, out, more=None, size=560):
     import ctypes as C
     import pycolmap
     size = int(size)
     lib = C.CDLL(dll)
     u8, fp = C.POINTER(C.c_uint8), C.POINTER(C.c_float)
     lib.wv_features.argtypes = [u8, C.c_int, C.c_int, C.c_int, C.c_int, C.c_int, fp, u8]
+    lib.wv_look.argtypes = [fp, u8, C.c_int, C.c_int, C.c_int, C.c_int, fp, fp]
+    net = np.fromfile(net, '<f4')
+    assert len(net) == lib.wv_look(None, None, 0, 0, 0, 0, None, None), 'مش ملف الأوزان'
     z = np.load(os.path.join(work, 'frame.npz'))
     R, o, s = z['R'], z['o'], float(z['s'])
     m = read_ply(os.path.join(work, 'small.ply'))
@@ -1040,7 +1123,7 @@ def views(work, sparse, images, dll, out, size=560):
                 chosen.append((a, near, best[1], best[2]))
     print('صور', len(chosen), 'من', len(shots))
 
-    head, places, faces, descs, points = [], [], [], [], []
+    head, places, faces, descs, points, surface = [], [], [], [], [], []
     for vi, (a, near, t, img) in enumerate(chosen):
         i = t[0]
         cam = rec.cameras[i.camera_id]
@@ -1099,19 +1182,38 @@ def views(work, sparse, images, dll, out, size=560):
         ok = ((eye - X) * M).sum(1) > 0.3 * np.linalg.norm(eye - X, axis=1)
         order = np.random.default_rng(vi).permutation(ok.sum())
         points.append((X[ok][order], M[ok][order], len(head)))
+        # وكل السطح اللي باين من هون: منه بيختار التطبيق شو يلاحق بضو اليوم
+        gx, gy = (v.ravel().astype(float) for v in np.meshgrid(np.arange(4, w - 4, 7), np.arange(4, h - 4, 7)))
+        S, ok = lift(gx + np.random.default_rng(vi).uniform(-3, 3, len(gx)), gy + np.random.default_rng(vi + 99).uniform(-3, 3, len(gy)))
+        S = S[ok & (S[:, 1] < 1.1)]
+        M = unit(N[Near(V)(S, 24)[0]].sum(1))
+        ok = ((eye - S) * M).sum(1) > 0.25 * np.linalg.norm(eye - S, axis=1)
+        surface.append((S[ok], M[ok], len(head)))
         head.append(struct.pack('<2i16f', w, h, *K, *P.ravel()) + small.tobytes())
         print('%3d° %s %.1f م  %s  %dx%d  تفاصيل %d  نقاط %d' % (a, 'قريب' if near else 'بعيد', t[3], i.name, w, h, len(places[-1]), len(X)))
     at, facing, desc = np.vstack(places), np.vstack(faces), np.vstack(descs)
     with open(out, 'wb') as f:
-        f.write(b'WVM1' + struct.pack('<3i', len(head), len(at), sum(len(p[0]) for p in points)))
+        f.write(b'WVM2' + struct.pack('<3i', len(head), len(at), sum(len(p[0]) for p in points)))
         for h in head:
             f.write(h)
         f.write(np.hstack([at, facing]).astype('<f4').tobytes())
         f.write(desc.tobytes())
-        for X, M, v in points:
-            a = np.zeros(len(X), np.dtype([('p', '<f4', 6), ('v', '<i4')]))
-            a['p'], a['v'] = np.hstack([X, M]), v
-            f.write(a.tobytes())
+        def spots(parts):
+            for X, M, v in parts:
+                a = np.zeros(len(X), np.dtype([('p', '<f4', 6), ('v', '<i4')]))
+                a['p'], a['v'] = np.hstack([X, M]), v
+                f.write(a.tobytes())
+        spots(points)
+        seen = sides(shots, rec, images, depth, lib, net, (R, o, s), more)
+        f.write(struct.pack('<4i', sum(len(p[0]) for p in surface), len(seen), sum(len(t[1]) for t in seen), len(net)))
+        spots(surface)
+        for e, X, _, _ in seen:
+            f.write(struct.pack('<i3f', len(X), *e))
+        for _, X, M, _ in seen:
+            f.write(np.hstack([X, M]).astype('<f4').tobytes())
+        for t in seen:
+            f.write(t[3].tobytes())
+        f.write(net.tobytes())
     print('انحفظ', out, os.path.getsize(out) // 1024, 'KB')
 
 

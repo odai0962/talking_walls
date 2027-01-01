@@ -5,6 +5,7 @@
 | [libtashkeel](https://github.com/mush42/libtashkeel) (`assets/voice/tashkeel.bin`، والكود منقول لـ Dart بملف `lib/voice/tashkeel.dart`) | بيحط الحركات | MIT، النص تحت |
 | [lahgtna-omnivoice-v2](https://huggingface.co/oddadmix/lahgtna-omnivoice-v2) (على الكمبيوتر بس، والتطبيق فيه التسجيلات اللي طلعت منه: `assets/voice/said/`) | أصوات الحيطان، وعيّناتها المصمّمة بـ `tools/voices/samples/` (مش أصوات ناس حقيقيين) | **CC-BY-NC: مش تجاري بس** |
 | [OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) (على الكمبيوتر بس) | منه انعمل lahgtna | الكود Apache 2.0، والنموذج **CC-BY-NC** |
+| [XFeat](https://github.com/verlab/accelerated_features) (الشبكة مكتوبة من جديد بـ `native/wallvision/eye.h`، وأوزانها جوّا `assets/walls/fountain.views`) | بيتعرّف عالنافورة والرسمات بأي ضو | Apache 2.0، النص بـ `native/wallvision/XFEAT_LICENSE` |
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | محرّك الصوت | Apache 2.0 |
 | [llamadart](https://pub.dev/packages/llamadart) و [llama.cpp](https://github.com/ggml-org/llama.cpp) | محرّك النموذج | MIT |
 | [Jais 3 0.9B](https://huggingface.co/IFM/Jais-3-0.9B-GGUF) (بينزل من التطبيق) | عقل الحيطان | Apache 2.0 |

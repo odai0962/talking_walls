@@ -1,5 +1,7 @@
 #include "wallvision.h"
 
+#include "eye.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -585,12 +587,20 @@ struct KeyView {  // a picture the wall's surface is copied from
   Cam K;
   Pose pose;
   Pyramid img;
-  std::vector<int> points;  // the surface points that look good in it
+  std::vector<int> points;   // the surface points that look good in it
+  std::vector<int> surface;  // and all over what it shows, for today's light
 };
 
 struct Point {
   V3 p, n;
   int view;
+};
+
+/// What the network saw from one place.
+struct Side {
+  V3 eye;
+  int first = 0;
+  eye::Book book;
 };
 
 struct Model {
@@ -600,8 +610,31 @@ struct Model {
   std::vector<V3> at, facing;    // of each feature
   std::vector<uint8_t> desc;     // 128 each
   std::vector<KeyView> views;
+  std::vector<Point> points, surface;
+  std::vector<Side> sides;       // for the network
+  std::vector<V3> spot, spotTo;  // its points, and the way to where each was seen from
+  Gray unseen;                   // a flat wall that the network has not looked at yet
+};
+
+/// The solid thing as it looks today, from a moment when its place was known. Its light and shine are not those of
+/// the pictures it was learned from, and the next frame looks like this one.
+struct Live {
+  KeyView view;
   std::vector<Point> points;
 };
+
+/// How much of a corner is here (not just an edge).
+float corner(const Gray &g, int x, int y) {
+  float a = 0, b = 0, c = 0;
+  for (int j = -3; j <= 3; j++) {
+    const float *p = g.row(y + j) + x;
+    for (int i = -3; i <= 3; i++) {
+      const float gx = p[i + 1] - p[i - 1], gy = p[i + g.w] - p[i - g.w];
+      a += gx * gx, b += gx * gy, c += gy * gy;
+    }
+  }
+  return 0.5f * (a + c - std::sqrt((a - c) * (a - c) + 4 * b * b)) / 49;
+}
 
 /// Corners spread over the picture, strongest first in each small square.
 std::vector<std::pair<float, float>> corners(const Pyramid &py, int cells) {
@@ -615,15 +648,7 @@ std::vector<std::pair<float, float>> corners(const Pyramid &py, int cells) {
         int bx = 0, by = 0;
         for (int y = y0; y < y0 + step; y += 2)
           for (int x = x0; x < x0 + step; x += 2) {
-            float a = 0, b = 0, c = 0;
-            for (int j = -3; j <= 3; j++) {
-              const float *p = g.row(y + j) + x;
-              for (int i = -3; i <= 3; i++) {
-                const float gx = p[i + 1] - p[i - 1], gy = p[i + g.w] - p[i - g.w];
-                a += gx * gx, b += gx * gy, c += gy * gy;
-              }
-            }
-            const float e = 0.5f * (a + c - std::sqrt((a - c) * (a - c) + 4 * b * b)) / 49;
+            const float e = corner(g, x, y);
             if (e > best) best = e, bx = x, by = y;
           }
         if (best > 12) out.push_back({(bx + 0.5f) * (1 << l) - 0.5f, (by + 0.5f) * (1 << l) - 0.5f});
@@ -639,6 +664,8 @@ struct Found {
   Pose pose;
   float share = 0, error = 0;
   int matches = 0, fits = 0;
+  bool sure = false;  // so many points agree that nothing else has to be asked
+  double clear = 9;  // how clear it is which of the four women this is
 };
 
 const int kPatch = 9;       // pixels on a side
@@ -648,6 +675,10 @@ const float kShare = 0.22f;
 // explains it fully, so fewer points fit. When the search was this sure, fewer are enough.
 const float kLowShare = 0.13f;
 const int kSure = 30;
+const int kNetFits = 15;  // places that must agree when the network has found it
+// Of the fountain, in metres: from the chest of its women to their feet, and how tall all of it is.
+const double kChest = -0.37, kFeet = 0.9, kTall = 2.3;
+const double kClear = 1.6, kLikely = 0.7, kSlight = 0.4;  // which woman it is: no doubt, worth a second look, nothing
 
 inline bool sample(const Gray &g, float x, float y, float &v) {
   if (!(x >= 0 && y >= 0 && x < g.w - 1 && y < g.h - 1)) return false;
@@ -731,6 +762,11 @@ struct Frame {
   Pyramid img;
   double turn[9];
   bool hasTurn = false;
+  Pose pose;
+  bool placed = false;  // pose: where the thing was in it
+  int wall = -1;        // and which one
+  int quarter = 0;  // quarter turns (with the clock) that put it upright, as far as we know
+  bool netFine = false;
   // the same moment with more detail, only when looking for a small or far wall
   Cam fineK;
   Gray fine;
@@ -739,14 +775,21 @@ struct Frame {
 /// Moves the pose from where it was to where the wall is in this frame.
 /// tried: the points looked for in the full picture (first), and those that were there (second = 1).
 /// need: the share of the points looked for that must be there.
-bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *error, bool wide, std::vector<std::pair<int, int>> *tried_, float need) {
+/// live: how it looked from near here a moment ago, or null.
+bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *error, bool wide, std::vector<std::pair<int, int>> *tried_, float need, const Live *live = nullptr) {
   if (!sound(pose)) return false;
   const int levels = (int)fr.img.size();
   // the view of the model that was taken from nearest to here
   const V3 eye = pose.eye();
-  std::vector<int> use;
+  struct Source {
+    const KeyView *view;
+    const std::vector<Point> *points;
+    double part;
+  };
+  std::vector<Source> use;
+  if (live) use.push_back({&live->view, &live->points, 0.6});
   if (m.views.size() == 1) {
-    use.push_back(0);
+    use.push_back({&m.views[0], &m.points, 1});
   } else {
     int best = -1, second = -1;
     double sb = -2, ss = -2;
@@ -756,12 +799,13 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
       else if (c > ss) second = i, ss = c;
     }
     if (best < 0) return false;
-    use.push_back(best);
-    if (second >= 0) use.push_back(second);
+    use.push_back({&m.views[best], &m.points, live ? 0.4 : second >= 0 ? 0.5 : 1});
+    if (second >= 0 && !live) use.push_back({&m.views[second], &m.points, 0.5});
   }
   std::vector<Match> ms;
   std::vector<int> where;  // of each match in tried_
   float got = 0, tried = 1;
+  int liveTried = 0;
   for (int l = wide ? levels - 1 : std::min(levels - 1, 2); l >= 0; l--) {
     const Gray &img = fr.img[l];
     const Cam K = zoomed(fr.K, pose.zoom);
@@ -771,24 +815,25 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
     where.clear();
     if (tried_) tried_->clear();
     int seen = 0;
-    for (int vi : use) {
-      const KeyView &kv = m.views[vi];
+    for (const Source &src : use) {
+      const KeyView &kv = *src.view;
+      const std::vector<Point> &points = *src.points;
       // those that should be in the picture, evenly
       std::vector<int> in;
       in.reserve(kv.points.size());
       for (int pi : kv.points) {
-        const V3 q = pose.at(m.points[pi].p);
+        const V3 q = pose.at(points[pi].p);
         if (q.z < 1e-3) continue;
         const double u = K.fx * q.x / q.z + K.cx, v = K.fy * q.y / q.z + K.cy;
         const double edge = 6.0 * (1 << l);
         if (u < edge || v < edge || u > K.w - edge || v > K.h - edge) continue;
-        if (dot(pose.rot(m.points[pi].n), q) > -0.12 * norm(q)) continue;  // seen from the side or behind
+        if (dot(pose.rot(points[pi].n), q) > -0.12 * norm(q)) continue;  // seen from the side or behind
         in.push_back(pi);
       }
-      const int quota = want / (int)use.size();
+      const int quota = (int)(want * src.part);
       const double step = std::max(1.0, (double)in.size() / quota);
       for (double at = 0; at < in.size(); at += step) {
-        const Point &pt = m.points[in[(size_t)at]];
+        const Point &pt = points[in[(size_t)at]];
         const V3 q = pose.at(pt.p), c = kv.pose.at(pt.p);
         // how a small step on the surface moves both pictures
         const V3 e1 = unit(std::fabs(pt.n.y) < 0.8 ? cross(pt.n, {0, 1, 0}) : cross(pt.n, {1, 0, 0})), e2 = cross(pt.n, e1);
@@ -814,9 +859,10 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
         ms.push_back({pt.p, (x + 0.5) * s - 0.5, (y + 0.5) * s - 0.5});
         where.push_back(seen - 1);
       }
+      if (live && &src == &use[0]) liveTried = seen;
     }
     if ((int)ms.size() < 12) {
-      if (l == 0 || l == levels - 1) return false;
+      if (l == 0 || (l == levels - 1 && !live)) return false;
       if (l < 2) return false;
       continue;
     }
@@ -844,15 +890,55 @@ bool follow(const Model &m, const Frame &fr, Pose &pose, float *share, float *er
     got = (float)n, tried = (float)std::max(1, seen);
   }
   double e = 0;
-  int n = 0;
+  int n = 0, liveGot = 0;
   for (size_t i = 0; i < ms.size(); i++) {
     if (ms[i].err >= 2.0) continue;
     e += ms[i].err * ms[i].err, n++;
+    liveGot += where[i] < liveTried;
     if (tried_) (*tried_)[(size_t)where[i]].second = 1;
   }
   *error = n ? (float)std::sqrt(e / n) : 9;
   *share = got / tried;
+  if (liveTried > 20) {  // in this light the old pictures may say nothing
+    const float s = (float)liveGot / liveTried;
+    *share = std::max(*share, s);
+    if (liveGot >= 14 && s > 0.35f) return true;
+  }
   return n >= 14 && got > need * tried;
+}
+
+/// Keeps how the thing looks now, with its place.
+std::shared_ptr<Live> keep(const Model &m, const Frame &fr, const Pose &pose) {
+  const V3 eye = unit(pose.eye());
+  std::vector<std::pair<double, int>> near;
+  for (int i = 0; i < (int)m.views.size(); i++) near.push_back({-dot(unit(m.views[i].pose.eye()), eye), i});
+  std::sort(near.begin(), near.end());
+  auto l = std::make_shared<Live>();
+  KeyView &v = l->view;
+  v.K = zoomed(fr.K, pose.zoom), v.pose = pose, v.pose.zoom = 1, v.img = fr.img;
+  const Gray &g = fr.img[0];
+  const int cell = 11, cw = g.w / cell + 1, ch = g.h / cell + 1;
+  std::vector<std::pair<float, int>> best((size_t)cw * ch, {12.0f, -1});
+  for (int i = 0; i < std::min(2, (int)near.size()); i++)
+    for (int pi : m.views[near[i].second].surface) {
+      const Point &p = m.surface[pi];
+      const V3 q = pose.at(p.p);
+      if (q.z < 1e-3 || dot(pose.rot(p.n), q) > -0.3 * norm(q)) continue;
+      const double x = v.K.fx * q.x / q.z + v.K.cx, y = v.K.fy * q.y / q.z + v.K.cy;
+      if (!(x >= 8 && y >= 8 && x < g.w - 8 && y < g.h - 8)) continue;
+      const float e = corner(g, (int)(x + 0.5), (int)(y + 0.5));
+      auto &b = best[(size_t)((int)y / cell) * cw + (int)x / cell];
+      if (e > b.first) b = {e, pi};
+    }
+  for (const auto &b : best)
+    if (b.second >= 0) l->points.push_back(m.surface[b.second]);
+  uint32_t r = 2463534242u;
+  for (size_t i = l->points.size(); i > 1; i--) {
+    r ^= r << 13, r ^= r >> 17, r ^= r << 5;
+    std::swap(l->points[i - 1], l->points[r % i]);
+  }
+  for (int i = 0; i < (int)l->points.size(); i++) v.points.push_back(i);
+  return l;
 }
 
 // ------------------------------------------------------------------ searching
@@ -865,14 +951,15 @@ struct Rng {
   }
 };
 
+struct Pair {  // a feature of the picture and a point of the model
+  int f, p;
+  float ratio;  // how doubtful
+};
+
+Found place(const Model &m, int index, const std::vector<V3> &at, const std::vector<V3> &facing, const std::vector<Feature> &fs, std::vector<Pair> &pairs, const Cam &lens, bool net);
+
 Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, const Cam &lens) {
-  Found best;
-  best.model = -1;
   const int n = (int)m.at.size();
-  struct Pair {
-    int f, p;
-    float ratio;
-  };
   std::vector<Pair> pairs;
   const double apart = 0.02 * 0.02;
   for (int i = 0; i < (int)fs.size(); i++) {
@@ -890,6 +977,13 @@ Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, con
     }
     if (j1 >= 0 && d1 < 0.7f * d2) pairs.push_back({i, j1, (float)d1 / d2});
   }
+  return place(m, index, m.at, m.facing, fs, pairs, lens, false);
+}
+
+/// Where the camera stands, from features that look like points of the model. Many of them are wrong.
+Found place(const Model &m, int index, const std::vector<V3> &at, const std::vector<V3> &facing, const std::vector<Feature> &fs, std::vector<Pair> &pairs, const Cam &lens, bool net) {
+  Found best;
+  best.model = -1;
   best.matches = (int)pairs.size();
   if (pairs.size() < 8) return best;
   std::sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) { return a.ratio < b.ratio; });
@@ -905,12 +999,12 @@ Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, con
     int c = 0;
     if (in) in->clear();
     for (size_t i = 0; i < pairs.size(); i++) {
-      const V3 q = p.at(m.at[pairs[i].p]);
+      const V3 q = p.at(at[pairs[i].p]);
       if (!(q.z >= 1e-3)) continue;
       const Feature &f = fs[pairs[i].f];
       const double du = K.fx * q.x / q.z + K.cx - f.x, dv = K.fy * q.y / q.z + K.cy - f.y;
       if (!(du * du + dv * dv <= tol[i] * tol[i])) continue;
-      if (dot(p.rot(m.facing[pairs[i].p]), q) > 0) continue;
+      if (dot(p.rot(facing[pairs[i].p]), q) > 0) continue;
       c++;
       if (in) in->push_back((int)i);
     }
@@ -929,7 +1023,8 @@ Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, con
     while (a[1] == a[0]);
     do a[2] = rng.next() % pool;
     while (a[2] == a[0] || a[2] == a[1]);
-    const V3 P[3] = {m.at[pairs[a[0]].p], m.at[pairs[a[1]].p], m.at[pairs[a[2]].p]};
+    const V3 P[3] = {at[pairs[a[0]].p], at[pairs[a[1]].p], at[pairs[a[2]].p]};
+    if (pairs[a[0]].f == pairs[a[1]].f || pairs[a[0]].f == pairs[a[2]].f || pairs[a[1]].f == pairs[a[2]].f) continue;
     if (norm(cross(P[1] - P[0], P[2] - P[0])) < 1e-3) continue;
     const V3 f[3] = {ray[a[0]], ray[a[1]], ray[a[2]]};
     Pose c[4];
@@ -947,7 +1042,7 @@ Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, con
   if (top < 8) return best;
   std::vector<int> in;
   std::vector<Match> ms;
-  for (const Pair &p : pairs) ms.push_back({m.at[p.p], fs[p.f].x, fs[p.f].y, 1.0 / (1 + 0.25 * fs[p.f].size)});
+  for (const Pair &p : pairs) ms.push_back({at[p.p], fs[p.f].x, fs[p.f].y, 1.0 / (1 + 0.25 * fs[p.f].size)});
   double left = 0;
   refine(pose, ms, lens, 6.0, 10, &left);
   auto lensStep = [&](std::initializer_list<double> steps) {
@@ -969,7 +1064,7 @@ Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, con
   for (int r = 0; r < 3; r++) {
     fits(pose, &in);
     ms.clear();
-    for (int i : in) ms.push_back({m.at[pairs[i].p], fs[pairs[i].f].x, fs[pairs[i].f].y, 1.0 / (1 + 0.25 * fs[pairs[i].f].size)});
+    for (int i : in) ms.push_back({at[pairs[i].p], fs[pairs[i].f].x, fs[pairs[i].f].y, 1.0 / (1 + 0.25 * fs[pairs[i].f].size)});
     if (ms.size() < 6) return best;
     refine(pose, ms, lens, 6.0, 10);
   }
@@ -980,10 +1075,230 @@ Found searchModel(const Model &m, int index, const std::vector<Feature> &fs, con
   std::sort(cells.begin(), cells.end());
   cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
   best.fits = (int)cells.size();
-  if (best.fits < 10 || best.fits < 6 + 0.12 * pairs.size()) return best;
+  if (net ? best.fits < kNetFits || best.fits < 6 + 0.15 * pairs.size() : best.fits < 10 || best.fits < 6 + 0.12 * pairs.size()) return best;
+  best.sure = net;
   best.model = index;
   best.pose = pose;
   return best;
+}
+
+/// Lets the network look at a picture, turned upright. Points and lens are those of the picture as it is.
+void glance(eye::Net &net, eye::Hands &hands, const Gray &g, int quarter, int most, std::vector<Feature> &fs, std::vector<float> &Q) {
+  const bool side = quarter & 1;
+  const int w = (side ? g.h : g.w) / 32 * 32, h = (side ? g.w : g.h) / 32 * 32;
+  const int x0 = ((side ? g.h : g.w) - w) / 2, y0 = ((side ? g.w : g.h) - h) / 2;
+  fs.clear(), Q.clear();
+  if (w < 96 || h < 96) return;
+  auto from = [&](double x, double y, double &u, double &v) {
+    x += x0, y += y0;
+    if (quarter == 0) u = x, v = y;
+    else if (quarter == 1) u = y, v = g.h - 1 - x;
+    else if (quarter == 2) u = g.w - 1 - x, v = g.h - 1 - y;
+    else u = g.w - 1 - y, v = x;
+  };
+  std::vector<float> img((size_t)w * h);
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      double u, v;
+      from(x, y, u, v);
+      img[(size_t)y * w + x] = g.row((int)v)[(int)u];
+    }
+  eye::Spots s;
+  net.look(img.data(), w, h, most, 0.05f, s, hands);
+  const float size = std::max(4.0f, 0.008f * std::max(w, h)) / 1.5f;
+  for (const auto &p : s.at) {
+    double u, v;
+    from(p.x, p.y, u, v);
+    Feature f{};
+    f.x = (float)u, f.y = (float)v, f.size = size;
+    fs.push_back(f);
+  }
+  Q.swap(s.d);
+}
+
+/// How many points of the picture are at their very place if it is seen from about there. Only what the women wear
+/// counts: their faces and arms are nearly one, and what is above them is the same on every side. -1: it is not in
+/// the picture.
+double alike(const Model &m, const Pose &p, const Cam &lens, const std::vector<Feature> &fs, const std::vector<float> &Q) {
+  const Cam K = zoomed(lens, p.zoom);
+  const V3 eye = unit(p.eye());
+  const double tall = K.fy * kTall / norm(p.t), px = std::max(lens.w, lens.h) / 1920.0;
+  const double reach = std::max(0.06 * tall, 8 * px), here = std::max(0.012 * tall, 4 * px);
+  // the picture in squares as wide as the reach, so that only neighbours are compared
+  const int W = (int)(lens.w / reach) + 3, H = (int)(lens.h / reach) + 3;
+  std::vector<std::vector<int>> at((size_t)W * H);
+  for (size_t f = 0; f < fs.size(); f++) at[((size_t)(fs[f].y / reach) + 1) * W + (size_t)(fs[f].x / reach) + 1].push_back((int)f);
+  struct One {
+    float top = 0.6f, close = -1;  // the best anywhere near, and the best at its place
+    int who = -1;
+    bool right = false;            // the best one is at its place
+  };
+  std::vector<One> points(fs.size());
+  std::vector<int> chose;  // of each place of the model
+  for (const Side &s : m.sides) {
+    if (dot(eye, unit(s.eye)) < 0.93) continue;
+    for (int j = 0; j < s.book.n; j++) {
+      const V3 &a = m.spot[s.first + j];
+      if (a.y < kChest || a.y > kFeet) continue;
+      const V3 q = p.at(a);
+      if (q.z < 1e-3 || dot(p.rot(m.spotTo[s.first + j]), q) > -0.3 * norm(q)) continue;
+      const double u = K.fx * q.x / q.z + K.cx, v = K.fy * q.y / q.z + K.cy;
+      if (u < 0 || v < 0 || u >= lens.w || v >= lens.h) continue;
+      const int x = (int)(u / reach) + 1, y = (int)(v / reach) + 1, me = (int)chose.size();
+      float top = -2;
+      int who = -1;
+      for (int b = y - 1; b <= y + 1; b++)
+        for (int c = x - 1; c <= x + 1; c++)
+          for (int f : at[(size_t)b * W + c]) {
+            const double d = std::hypot(fs[f].x - u, fs[f].y - v);
+            if (d >= reach) continue;
+            const float k = s.book.product(j, &Q[(size_t)f * eye::kDim]);
+            if (k > top) top = k, who = f;
+            One &o = points[f];
+            if (k > o.top) o.top = k, o.who = me, o.right = d < here;
+            if (d < here) o.close = std::max(o.close, k);
+          }
+      chose.push_back(who);
+    }
+  }
+  if (chose.size() < 12) return -1;
+  int n = 0;
+  for (size_t f = 0; f < points.size(); f++) {
+    const One &o = points[f];
+    n += (o.right && chose[o.who] == (int)f) + (o.close > 0.77f);
+  }
+  return n;
+}
+
+/// The same with what the network sees. Q: its descriptors for fs. known: it is followed already, and was there.
+Found searchNet(const Model &m, int index, const std::vector<Feature> &fs, const std::vector<float> &Q, const Cam &lens, eye::Hands &hands,
+                const Pose *known = nullptr) {
+  Found best;
+  const int n = (int)fs.size(), sides = (int)m.sides.size();
+  if (!n || !sides) return best;
+  // for each side, the pairs that choose each other
+  std::vector<std::vector<Pair>> found(sides);
+  hands.run(sides, [&](int i) {
+    const Side &s = m.sides[i];
+    const int W = s.book.width(), k = s.book.n;
+    std::vector<float> S((size_t)n * W), top(k, -2);
+    std::vector<int> who(k, -1);
+    s.book.products(Q.data(), n, S.data());
+    for (int f = 0; f < n; f++) {
+      const float *p = &S[(size_t)f * W];
+      for (int j = 0; j < k; j++)
+        if (p[j] > top[j]) top[j] = p[j], who[j] = f;
+    }
+    for (int f = 0; f < n; f++) {
+      const float *p = &S[(size_t)f * W];
+      int b = 0;
+      for (int j = 1; j < k; j++)
+        if (p[j] > p[b]) b = j;
+      if (p[b] > 0.82f && who[b] == f) found[i].push_back({f, s.first + b, 1 - p[b]});
+    }
+  });
+  std::vector<int> order(sides);
+  for (int i = 0; i < sides; i++) order[i] = i;
+  std::sort(order.begin(), order.end(), [&](int a, int b) { return found[a].size() > found[b].size(); });
+  // what was seen from about there, put together
+  auto from = [&](V3 eye, std::vector<char> *used) {
+    std::vector<Pair> pairs, once;
+    for (int j = 0; j < sides; j++) {
+      if (dot(unit(eye), unit(m.sides[j].eye)) < 0.9) continue;
+      if (used) (*used)[j] = 1;
+      pairs.insert(pairs.end(), found[j].begin(), found[j].end());
+    }
+    // the same place seen twice says it once
+    std::sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) { return a.f != b.f ? a.f < b.f : a.ratio < b.ratio; });
+    for (const Pair &p : pairs) {
+      bool same = false;
+      for (size_t k = once.size(); k-- > 0 && once[k].f == p.f;) {
+        const V3 d = m.spot[once[k].p] - m.spot[p.p];
+        same |= dot(d, d) < 0.03 * 0.03;
+      }
+      if (!same) once.push_back(p);
+    }
+    return once;
+  };
+  auto better = [&](const Found &r) {
+    if ((r.model >= 0) > (best.model >= 0) || ((r.model >= 0) == (best.model >= 0) && r.fits > best.fits)) best = r;
+    else if (best.model < 0) best.matches = std::max(best.matches, r.matches);
+  };
+  // The fountain is almost the same every quarter turn: the first place that fits need not be the right one, so all
+  // around is asked.
+  std::vector<char> used(sides, 0);
+  int seeds = 0;
+  for (int i : order) {
+    if (used[i]) continue;
+    if (seeds++ == 6 || found[i].size() < 8) break;
+    std::vector<Pair> pairs = from(m.sides[i].eye, &used);
+    better(place(m, index, m.spot, m.spotTo, fs, pairs, lens, true));
+  }
+  // too near to be found anew, but it can still be asked which of the women it is
+  if (best.model < 0 && known) best.model = index, best.pose = *known, best.sure = true, best.fits = 0;
+  if (best.model >= 0 && !m.flat) {
+    std::vector<Pair> pairs = from(best.pose.eye(), nullptr);
+    if (best.fits) better(place(m, index, m.spot, m.spotTo, fs, pairs, lens, true));
+    // which of the four women is it? The box and the dome above them say nothing about that
+    const Pose found = best.pose;
+    Pose four[4];
+    double says[4] = {-1, -1, -1, -1};
+    for (int k = 0; k < 4; k++) {
+      const double c[4] = {1, 0, -1, 0}, s[4] = {0, 1, 0, -1}, R[9] = {c[k], 0, s[k], 0, 1, 0, -s[k], 0, c[k]};
+      Pose p = found;
+      mul3(found.r, R, p.r);
+      if (k) {
+        // as well in its place as the first one is
+        pairs = from(p.eye(), nullptr);
+        const Cam K = zoomed(lens, p.zoom);
+        std::vector<Match> ms;
+        for (const Pair &q : pairs) {
+          const V3 v = p.at(m.spot[q.p]);
+          if (v.z > 1e-3 && std::hypot(K.fx * v.x / v.z + K.cx - fs[q.f].x, K.fy * v.y / v.z + K.cy - fs[q.f].y) < 0.03 * std::min(lens.w, lens.h))
+            ms.push_back({m.spot[q.p], fs[q.f].x, fs[q.f].y, 1});
+        }
+        Pose near = p;
+        if (ms.size() >= 8) {
+          refine(near, ms, lens, 6.0, 10);
+          if (sound(near) && norm(near.eye() - p.eye()) < 0.15 * norm(p.eye())) p = near;
+        }
+      }
+      four[k] = p;
+      says[k] = alike(m, p, lens, fs, Q);
+      if (says[0] < 0) break;  // none of them is in the picture
+    }
+    const auto over = [&](int a, int b) { return (std::max(0.0, says[a]) - std::max(0.0, says[b])) / std::sqrt(1 + std::max(0.0, says[a]) + std::max(0.0, says[b])); };
+    int turn = (int)(std::max_element(says, says + 4) - says);
+    if (over(turn, 0) < kSlight) turn = 0;  // the first one fitted best
+    best.pose = four[turn];
+    best.clear = 9;
+    for (int k = 0; k < 4; k++)
+      if (k != turn) best.clear = std::min(best.clear, over(turn, k));
+    if (turn) {
+      pairs = from(best.pose.eye(), nullptr);
+      const Found r = place(m, index, m.spot, m.spotTo, fs, pairs, lens, true);
+      if (r.model >= 0 && norm(r.pose.eye() - best.pose.eye()) < 0.15 * norm(r.pose.eye())) best.pose = r.pose, best.fits = r.fits, best.matches = r.matches;
+    }
+  }
+  return best;
+}
+
+/// What the network sees in the reference picture of a flat wall: from near first, each further call from farther away.
+void learn(Model &m, eye::Net &net, eye::Hands &hands) {
+  const Gray &big = m.views[0].img[0], &g = m.unseen;
+  std::vector<Feature> fs;
+  std::vector<float> Q;
+  glance(net, hands, g, 0, 700, fs, Q);
+  Side s;
+  s.eye = {0, 0, -1}, s.first = (int)m.spot.size();
+  const double k = (double)big.w / g.w, iw = 1.0 / big.w;
+  for (size_t j = 0; j < fs.size(); j++) {
+    m.spot.push_back({(fs[j].x + 0.5) * k * iw - 0.5, ((fs[j].y + 0.5) * k - 0.5 * big.h) * iw, 0});
+    m.spotTo.push_back({0, 0, -1});
+    s.book.add(&Q[j * eye::kDim]);
+  }
+  if (s.book.n) m.sides.push_back(std::move(s));
+  m.unseen = m.sides.size() < 3 && std::min(g.w, g.h) >= 256 ? half(g) : Gray();
 }
 
 }  // namespace
@@ -1046,6 +1361,15 @@ struct WV {
   int missed = 0;
   float need = kShare;
   std::deque<std::shared_ptr<Frame>> recent;
+  std::vector<std::shared_ptr<Live>> lives;
+  // Each new look from another side leans on the one before, and the small errors add up: then it is searched for
+  // again, as if for the first time. 1: should be, 2: asked
+  int check = 0, unsure = 0;  // unsure: pictures since it was found without its women in the picture, 0: it is known
+  V3 rival{0, 0, 0};  // the last look said it is the woman on this side
+  // the network, only for whoever searches
+  std::unique_ptr<eye::Net> net;
+  eye::Hands hands{3};
+  std::atomic<int> upright{-1};  // quarter turns that worked last time
   // searching
   bool threaded = false, stop = false, busy = false, hasAnswer = false;
   std::thread worker;
@@ -1062,17 +1386,65 @@ struct WV {
     const auto t0 = std::chrono::steady_clock::now();
     Found best;
     int near = -1;
-    const bool fine = !f.fine.d.empty();
-    const auto fs = fine ? features(f.fine, false, 1400) : features(f.img[0], false, 900);
-    for (int i = 0; i < (int)models.size(); i++) {
-      Found r = searchModel(*models[i], i, fs, fine ? f.fineK : f.K);
+    auto better = [&](const Found &r, int i) {
       if (r.model >= 0 && (best.model < 0 || r.fits > best.fits)) best = r, near = i;
       else if (best.model < 0 && r.fits > best.fits) best = r, near = i;
       else if (best.model < 0 && r.fits == best.fits && r.matches > best.matches) best.matches = r.matches;
+    };
+    const bool fine = !f.fine.d.empty() && f.netFine;
+    if (net) {
+      std::vector<Feature> fs;
+      std::vector<float> Q;
+      glance(*net, hands, fine ? f.fine : f.img[0], f.quarter, fine ? 1200 : 1000, fs, Q);
+      for (int i = 0; i < (int)models.size(); i++) {
+        better(searchNet(*models[i], i, fs, Q, fine ? f.fineK : f.K, hands, f.placed && f.wall == i && !models[i]->flat ? &f.pose : nullptr), i);
+      }
+      if (best.model >= 0) upright = f.quarter;
+      if (best.model >= 0 && !fine && !f.fine.d.empty() && !models[best.model]->flat) {
+        // where exactly, and which of the women: that takes the finer picture
+        glance(*net, hands, f.fine, f.quarter, 1200, fs, Q);
+        const Pose there = best.pose;
+        const Found r = searchNet(*models[best.model], best.model, fs, Q, f.fineK, hands, &there);
+        if (r.fits) best = r;
+        else best.pose = r.pose, best.clear = r.clear;
+      }
     }
+    if (best.model < 0) {
+      const auto fs = fine ? features(f.fine, false, 1400) : features(f.img[0], false, 900);
+      for (int i = 0; i < (int)models.size(); i++) better(searchModel(*models[i], i, fs, fine ? f.fineK : f.K), i);
+    }
+    // nothing here yet: a good time to look at the next reference picture, so that the first look is not late
+    for (size_t i = 0; net && best.model < 0 && i < models.size(); i++)
+      if (!models[i]->unseen.d.empty()) {
+        learn(*models[i], *net, hands);
+        break;
+      }
     last[0] = best.matches, last[1] = best.fits, last[2] = near < 0 ? -1 : models[near]->wall;
     last[3] = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     return best;
+  }
+
+  /// How it looked from nearest to here, or null when that is too far away to help.
+  const Live *liveFor(const Pose &p, bool *close = nullptr) const {
+    const V3 e = p.eye();
+    const double far = norm(e);
+    const Live *best = nullptr;
+    double least = 1e9;
+    for (const auto &l : lives) {
+      const V3 o = l->view.pose.eye();
+      const double turn = std::acos(std::max(-1.0, std::min(1.0, dot(unit(e), unit(o))))), size = std::fabs(std::log(far / norm(o)));
+      const double d = std::max(turn / 0.16, size / 0.3);
+      if (d < least) least = d, best = l.get();
+    }
+    if (close) *close = least < 1;
+    return least < 4 ? best : nullptr;
+  }
+
+  void remember(const Model &m, const Frame &f, const Pose &p) {
+    auto l = keep(m, f, p);
+    if (l->points.size() < 30) return;
+    if (lives.size() >= 12) lives.erase(lives.begin() + 1);  // the first one was placed by a search, not by following
+    lives.push_back(l);
   }
 
   void run() {
@@ -1142,6 +1514,7 @@ int wv_add_image(WV *w, int wall, const uint8_t *gray, int wd, int ht, int strid
   for (size_t i = v.points.size(); i > 1; i--) std::swap(v.points[i - 1], v.points[rng.next() % i]);
   m->views.push_back(std::move(v));
   if (m->at.size() < 60 || m->points.size() < 40) return -1;
+  m->unseen = m->views[0].img[0];
   w->models.push_back(m);
   return (int)m->at.size();
 }
@@ -1152,12 +1525,15 @@ int wv_add_model(WV *w, int wall, const uint8_t *data, int size) {
   // each view: int32 w, h; float K[4], pose[12]; w*h grey
   // features: float xyz + facing each; then 128 bytes each
   // points: float xyz + normal, int32 view
+  // "WVM2" has more after that: int32 surface points, sides, spots, weights of the network
+  // surface: as points. sides: int32 spots; float eye[3]. spots: float xyz + facing each; then 64 signed bytes each
   const uint8_t *p = data, *end = data + size;
   auto need = [&](int64_t n) { return end - p >= n; };
   auto ints = [&](int32_t *o, int n) { std::memcpy(o, p, 4 * (size_t)n), p += 4 * n; };
   auto reals = [&](float *o, int n) { std::memcpy(o, p, 4 * (size_t)n), p += 4 * n; };
   int32_t n[3];
-  if (!need(16) || std::memcmp(p, "WVM1", 4) != 0) return -1;
+  if (!need(16) || (std::memcmp(p, "WVM1", 4) != 0 && std::memcmp(p, "WVM2", 4) != 0)) return -1;
+  const bool more = p[3] == '2';
   p += 4;
   ints(n, 3);
   if (n[0] < 1 || n[0] > 200 || n[1] < 60 || n[1] > 60000 || n[2] < 40 || n[2] > 200000) return -1;
@@ -1202,6 +1578,49 @@ int wv_add_model(WV *w, int wall, const uint8_t *data, int size) {
     m->views[(size_t)view].points.push_back((int)m->points.size());
     m->points.push_back({{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, view});
   }
+  if (more) {
+    int32_t c[4];
+    if (!need(16)) return -1;
+    ints(c, 4);
+    if (c[0] < 0 || c[0] > 400000 || c[1] < 0 || c[1] > 1000 || c[2] < 0 || c[2] > 200000 || c[3] != eye::Net::weights()) return -1;
+    if (!need((int64_t)c[0] * 28 + (int64_t)c[1] * 16 + (int64_t)c[2] * (24 + eye::kDim) + (int64_t)c[3] * 4)) return -1;
+    for (int i = 0; i < c[0]; i++) {
+      float v[6];
+      int32_t view;
+      reals(v, 6);
+      ints(&view, 1);
+      if (view < 0 || view >= n[0]) return -1;
+      m->views[(size_t)view].surface.push_back((int)m->surface.size());
+      m->surface.push_back({{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, view});
+    }
+    std::vector<int32_t> count((size_t)c[1]);
+    int64_t sum = 0;
+    for (int i = 0; i < c[1]; i++) {
+      float e[3];
+      ints(&count[i], 1);
+      reals(e, 3);
+      if (count[i] < 0 || (sum += count[i]) > c[2]) return -1;
+      Side s;
+      s.eye = {e[0], e[1], e[2]}, s.first = (int)(sum - count[i]);
+      m->sides.push_back(std::move(s));
+    }
+    if (sum != c[2]) return -1;
+    for (int i = 0; i < c[2]; i++) {
+      float v[6];
+      reals(v, 6);
+      m->spot.push_back({v[0], v[1], v[2]}), m->spotTo.push_back({v[3], v[4], v[5]});
+    }
+    for (int i = 0; i < c[1]; i++)
+      for (int j = 0; j < count[i]; j++, p += eye::kDim) {
+        float d[eye::kDim], s = 1e-9f;
+        for (int k = 0; k < eye::kDim; k++) d[k] = (int8_t)p[k], s += d[k] * d[k];
+        for (float &v : d) v /= std::sqrt(s);
+        m->sides[i].book.add(d);
+      }
+    std::vector<float> weights((size_t)c[3]);
+    reals(weights.data(), c[3]);
+    w->net.reset(new eye::Net(weights.data()));
+  }
   w->models.push_back(m);
   return n[1];
 }
@@ -1221,6 +1640,8 @@ void wv_reset(WV *w) {
   w->missed = 0, w->looks = 0;
   w->seen.clear();
   w->recent.clear();
+  w->lives.clear();
+  w->check = w->unsure = 0, w->rival = {0, 0, 0};
   std::lock_guard<std::mutex> l(w->mu);
   w->generation++;
 }
@@ -1250,13 +1671,14 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
       std::memcpy(t.r, f.turn, sizeof t.r);
       q.t = t.rot(p.t);
     }
-    if (follow(m, f, q, &share, &error, wide, m.flat ? &tried : nullptr, need)) {
+    const Live *live = m.flat ? nullptr : w->liveFor(q);
+    if (follow(m, f, q, &share, &error, wide, m.flat ? &tried : nullptr, need, live)) {
       p = q;
       return true;
     }
     if (f.hasTurn) {  // perhaps the turn was wrong
       q = p;
-      if (follow(m, f, q, &share, &error, true, m.flat ? &tried : nullptr, need)) {
+      if (follow(m, f, q, &share, &error, true, m.flat ? &tried : nullptr, need, live)) {
         p = q;
         return true;
       }
@@ -1269,7 +1691,15 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
     if (advance(*w->models[w->now], *fr, p, true, w->need)) {
       w->pose = p;
       w->missed = 0;
-      if (w->models[w->now]->flat) w->seen.add(*w->models[w->now], tried);
+      fr->pose = p, fr->placed = true, fr->wall = w->now;
+      const Model &m = *w->models[w->now];
+      if (m.flat) {
+        w->seen.add(m, tried);
+      } else if (share > 0.3f) {
+        bool close;
+        w->liveFor(p, &close);
+        if (!close) w->remember(m, *fr, p), w->check = std::max(w->check, 1);
+      }
     } else {
       // a shake or a hand in front: keep the place for a moment, and look for it again meanwhile
       share = 0, error = 9;
@@ -1280,7 +1710,7 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
         p.t = t.rot(w->pose.t);
         w->pose = p;
       }
-      if (++w->missed > kPatience) w->now = -1, w->seen.clear();
+      if (++w->missed > kPatience) w->now = -1, w->seen.clear(), w->lives.clear();
     }
   }
   w->recent.push_back(fr);
@@ -1311,14 +1741,24 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
     w->recent.swap(kept);
   }
   // each second look is at a finer picture: slower, and it sees a wall that is far away
+  // the network wants it upright: as last time, or as a phone is mostly held, and now and then another way
   const auto look = [&] {
-    if (w->looks++ % 2 == 0) return;
+    const bool followed = w->now >= 0 && !w->missed;
+    const int last = w->upright, usual = last >= 0 && w->looks < 8 ? last : wd > ht ? 1 : 0, i = w->looks++ % 6;
+    fr->quarter = i == 2 ? (usual + 3) % 4 : i == 4 ? (usual + 1) % 4 : usual;
+    fr->netFine = followed || i % 2 == 1;
+    if (followed) {
+      // only looked at again: which way is down is known
+      const V3 down = w->pose.rot({0, 1, 0});
+      fr->quarter = ((int)std::lround(std::atan2(down.x, down.y) / 1.5707963) + 4) % 4, w->looks = 0;
+    }
     fr->fineK = {K[0], K[1], K[2], K[3], wd, ht};
     fr->fine = load(gray, wd, ht, stride, 900, &fr->fineK);
     if (fr->fine.w <= fr->img[0].w) fr->fine = Gray();
   };
 
-  if (w->now < 0 || w->missed > 0) {
+  if (w->unsure && w->now >= 0 && ++w->unsure % (w->unsure < 300 ? 25 : 100) == 0) w->check = std::max(w->check, 1);
+  if (w->now < 0 || w->missed > 0 || w->check > 0) {
     Found r;
     std::shared_ptr<Frame> from;
     if (w->threaded) {
@@ -1331,6 +1771,29 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
       look();
       r = w->search(*fr), from = fr;
     }
+    if (from && w->check > 0 && w->now >= 0 && !w->missed) {
+      w->check = 0;
+      // only when it says clearly something else than the following does
+      bool off = false;
+      if (r.sure && r.model == w->now && from->placed) {
+        const bool other = dot(unit(from->pose.eye()), unit(r.pose.eye())) < 0.8;  // another of the women
+        if (r.clear > kClear && !other) w->unsure = 0;
+        const Cam a = zoomed(from->K, from->pose.zoom), b = zoomed(from->K, r.pose.zoom);
+        double sum = 0;
+        int n = 0;
+        for (const Point &q : w->lives.empty() ? w->models[w->now]->points : w->lives.back()->points) {
+          const V3 u = from->pose.at(q.p), v = r.pose.at(q.p);
+          if (u.z < 1e-3 || v.z < 1e-3) continue;
+          sum += std::hypot(a.fx * u.x / u.z - b.fx * v.x / v.z, a.fy * u.y / u.z - b.fy * v.y / v.z), n++;
+        }
+        // not clear, but the same one twice: then it is her
+        const bool again = other && r.clear > kLikely && norm(w->rival) > 0 && dot(unit(w->rival), unit(r.pose.eye())) > 0.8;
+        w->rival = other && r.clear > kLikely && !again ? r.pose.eye() : V3{0, 0, 0};
+        off = other ? r.clear > kClear || again : r.fits >= 40 && n && sum / n > 1.0;
+      }
+      if (off) w->lives.clear();
+      else r.model = -1;
+    }
     if (r.model >= 0) {
       // the answer is for a picture from a moment ago: walk it forward to now
       const Model &m = *w->models[r.model];
@@ -1341,19 +1804,32 @@ int wv_frame(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float
       if (ok) {
         Frame first = **it;
         first.hasTurn = false;
+        const Pose found = p;
         ok = advance(m, first, p, false, need);
+        if (!m.flat && r.sure) {
+          // it is there, whatever the old pictures say: from now on it is compared with itself
+          if (!ok) p = found, ok = true;
+          if (w->now != r.model) w->lives.clear();
+          bool close;
+          w->liveFor(p, &close);
+          if (!close || w->missed > 0) w->lives.clear(), w->remember(m, first, p);
+          share = 0.5f, error = 1;
+        }
         for (++it; ok && it != w->recent.end(); ++it) ok = advance(m, **it, p, true, need);
       }
       if (ok) {
         if (w->now != r.model) w->seen.clear();
         w->now = r.model, w->pose = p, w->missed = 0, w->looks = 0, w->need = need;
+        w->unsure = r.sure && r.clear <= kClear;
+        fr->pose = p, fr->placed = true, fr->wall = w->now;
       }
       else share = 0, error = 9;
     }
-    if ((w->now < 0 || w->missed > 0) && w->threaded) {
+    if ((w->now < 0 || w->missed > 0 || w->check == 1) && w->threaded) {
       std::lock_guard<std::mutex> l(w->mu);
       if (!w->busy) {
         look();
+        if (w->check) w->check = 2;
         w->busy = true, w->job = w->looking = fr, w->jobGeneration = w->generation;
         w->cv.notify_one();
       }
@@ -1375,8 +1851,21 @@ int wv_features(const uint8_t *gray, int w, int h, int stride, int upsample, int
   return (int)fs.size();
 }
 
+int wv_look(const float *weights, const uint8_t *gray, int w, int h, int stride, int max, float *at, float *desc) {
+  if (!weights) return eye::Net::weights();
+  eye::Net net(weights);
+  eye::Hands hands(3);
+  std::vector<Feature> fs;
+  std::vector<float> Q;
+  glance(net, hands, load(gray, w, h, stride, 1 << 20, nullptr), 0, max, fs, Q);
+  for (size_t i = 0; i < fs.size(); i++) at[2 * i] = fs[i].x, at[2 * i + 1] = fs[i].y;
+  std::memcpy(desc, Q.data(), sizeof(float) * Q.size());
+  return (int)fs.size();
+}
+
 int wv_search(WV *w, const uint8_t *gray, int wd, int ht, int stride, const float K[4], float *out, int *info) {
   Frame f;
+  f.quarter = w->upright >= 0 ? (int)w->upright : wd > ht && w->threaded ? 1 : 0;
   f.K = {K[0], K[1], K[2], K[3], wd, ht};
   f.img = pyramid(load(gray, wd, ht, stride, 560, &f.K), 4);
   const Found r = w->search(f);

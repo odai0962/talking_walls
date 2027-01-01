@@ -59,14 +59,21 @@ vec3 bumps(vec3 p) {
   return g;
 }
 
-// metal the camera does not see now: its own colour, the light of today and the shine of the sky
+// metal the camera does not see now: its own colour, the light of today and the shine of the sky.
+// It was learned on an evening. In full sun the same metal is darker where it turns away, and it glitters
 vec3 metal(vec3 day, vec3 at, vec3 n, vec3 view) {
+  float sun = smoothstep(1.4, 1.95, u_Gain.x + length(u_Gain.yzw));
   vec3 b = bumps(at * 95.0) + 0.6 * bumps(at * 240.0 + 7.0);
-  vec3 m = normalize(n + 0.13 * (b - n * dot(b, n)));
+  vec3 m = normalize(n + (0.13 + 0.04 * sun) * (b - n * dot(b, n)));
   vec3 sky = normalize(u_Gain.yzw / max(u_Gain.x, 0.05) + vec3(0.0, -0.25, 0.0) + 0.2 * view);
-  float shine = pow(max(dot(m, normalize(sky + view)), 0.0), 24.0);
+  float half_ = max(dot(m, normalize(sky + view)), 0.0);
+  float shine = pow(half_, 24.0);
   float g = dot(day, vec3(0.299, 0.587, 0.114));
-  return day * light(m) + u_Gain.x * shine * (1.1 * day + 0.4 * g * vec3(0.9, 1.2, 1.3));
+  vec3 base = day * light(m) * mix(1.0, 0.72 + 0.6 * smoothstep(-0.3, 0.9, dot(m, sky)), sun);
+  vec3 glow = u_Gain.x * shine * (1.1 * day + 0.4 * g * vec3(0.9, 1.2, 1.3));
+  // wide and blue from the sky, small and white from the sun
+  glow += sun * u_Gain.x * g * (1.5 * pow(half_, 7.0) * vec3(0.5, 1.15, 1.45) + 1.1 * pow(half_, 45.0) * vec3(0.95, 1.1, 1.1));
+  return base + glow;
 }
 
 // is a moving thing in front of this place, or right beside that?
